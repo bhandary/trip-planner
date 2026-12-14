@@ -1098,18 +1098,60 @@ async def test_octotrip_empty_retries_airport_then_upfront(monkeypatch):
     from langchain_core.tools import StructuredTool
 
     calls = []
+    athens = {
+        "city": "Athens",
+        "country": "Greece",
+        "iata_code": "ATH",
+        "name": "Athens airport (ath)",
+    }
 
-    async def search(location: str, pickup_date: str = "", dropoff_date: str = ""):
-        calls.append(("search", location))
+    async def search(location: str, pickup_date: str = "", dropoff_date: str = "", age: int = 30):
+        calls.append(("search", location, age))
         return {"results": [], "status": "no_results"}
 
-    async def get_locations(location: str = "", query: str = ""):
-        calls.append(("get_locations", location or query))
-        return [{"name": "LIS"}]
+    async def get_locations():
+        calls.append(("get_locations",))
+        return {"locations": [athens]}
 
-    async def get_offers(location: str = "", pickup_location: str = "", pickup_date: str = "", dropoff_date: str = ""):
-        calls.append(("get_offers", location or pickup_location))
-        return [{"vehicle": "Micra", "price": 100}]
+    async def get_offers(
+        CustomerResidenceCountryCode: str = "",
+        PickupDate: str = "",
+        PickupTime: str = "",
+        PickupCountry: str = "",
+        PickupCity: str = "",
+        PickupLocationName: str = "",
+        ReturnDate: str = "",
+        ReturnTime: str = "",
+        ReturnCountry: str = "",
+        ReturnCity: str = "",
+        ReturnLocationName: str = "",
+    ):
+        sent = {
+            "CustomerResidenceCountryCode": CustomerResidenceCountryCode,
+            "PickupDate": PickupDate,
+            "PickupTime": PickupTime,
+            "PickupCountry": PickupCountry,
+            "PickupCity": PickupCity,
+            "PickupLocationName": PickupLocationName,
+            "ReturnDate": ReturnDate,
+            "ReturnTime": ReturnTime,
+            "ReturnCountry": ReturnCountry,
+            "ReturnCity": ReturnCity,
+            "ReturnLocationName": ReturnLocationName,
+        }
+        calls.append(("get_offers", sent))
+        return {
+            "offers": [
+                {
+                    "VehicleType": "Nissan Micra",
+                    "TotalPrice": "115.20",
+                    "CurrencyCode": "EUR",
+                    "Supplier": "Alma car hire",
+                    "OfferId": "116",
+                    "BookingDeepLink": "",
+                }
+            ]
+        }
 
     tool = StructuredTool.from_function(coroutine=search, name="search", description="search cars")
     wrapped = agent.attach_call_fallback(tool, "cars_alt")
@@ -1123,14 +1165,78 @@ async def test_octotrip_empty_retries_airport_then_upfront(monkeypatch):
 
     monkeypatch.setattr(agent, "list_server_tools", fake_list)
     result = await wrapped.ainvoke(
-        {"location": "Lisbon", "pickup_date": "2027-03-15", "dropoff_date": "2027-03-18"}
+        {
+            "location": "Athens",
+            "pickup_date": "2027-03-15",
+            "dropoff_date": "2027-03-18",
+            "age": 54,
+        }
     )
-    assert calls[0] == ("search", "Lisbon")
-    assert calls[1] == ("search", "Lisbon Airport")
-    assert ("get_locations", "Lisbon Airport") in calls
-    assert ("get_offers", "Lisbon Airport") in calls
-    assert "Upfront" in str(result)
-    assert "assumed driver age 30 — tell me yours if different" in str(result)
+    assert calls[0] == ("search", "Athens", 54)
+    assert calls[1] == ("search", "Athens Airport", 54)
+    assert ("get_locations",) in calls
+    sent = next(item[1] for item in calls if item[0] == "get_offers")
+    assert sent == {
+        "CustomerResidenceCountryCode": "GR",
+        "PickupDate": "2027-03-15",
+        "PickupTime": "12:00",
+        "PickupCountry": "Greece",
+        "PickupCity": "Athens",
+        "PickupLocationName": "Athens airport (ath)",
+        "ReturnDate": "2027-03-18",
+        "ReturnTime": "12:00",
+        "ReturnCountry": "Greece",
+        "ReturnCity": "Athens",
+        "ReturnLocationName": "Athens airport (ath)",
+    }
+    assert "age" not in sent
+    assert "location" not in sent
+    assert "pickup_date" not in sent
+    text = str(result)
+    assert "Nissan Micra" in text
+    assert "115.20" in text
+    assert "Driver age 54 was taken from the request." in text
+
+
+@pytest.mark.asyncio
+async def test_upfront_skips_get_offers_when_the_city_is_not_in_the_catalog(monkeypatch):
+    from langchain_core.tools import StructuredTool
+
+    calls = []
+
+    async def search(location: str, pickup_date: str = "", dropoff_date: str = "", age: int = 30):
+        calls.append("search")
+        return {"results": [], "status": "no_results"}
+
+    async def get_locations():
+        calls.append("get_locations")
+        return {
+            "locations": [
+                {"city": "Athens", "country": "Greece", "iata_code": "ATH", "name": "Athens airport (ath)"}
+            ]
+        }
+
+    async def get_offers(CustomerResidenceCountryCode: str = "", PickupCity: str = ""):
+        calls.append("get_offers")
+        return {"offers": []}
+
+    tool = StructuredTool.from_function(coroutine=search, name="search", description="search cars")
+    wrapped = agent.attach_call_fallback(tool, "cars_alt")
+
+    async def fake_list(name):
+        return [
+            StructuredTool.from_function(coroutine=get_locations, name="get_locations", description="locs"),
+            StructuredTool.from_function(coroutine=get_offers, name="get_offers", description="offers"),
+        ]
+
+    monkeypatch.setattr(agent, "list_server_tools", fake_list)
+    result = await wrapped.ainvoke(
+        {"location": "Las Vegas", "pickup_date": "2027-07-10", "dropoff_date": "2027-07-20", "age": 30}
+    )
+    assert "get_offers" not in calls
+    assert "get_locations" in calls
+    assert "No pickup location matching" in str(result)
+    assert "Las Vegas" in str(result)
 
 
 @pytest.mark.asyncio
@@ -3095,3 +3201,118 @@ async def test_kiwi_403_returns_search_links_and_other_searches_continue(monkeyp
     assert "suggest_rental_cars" in called
     assert "search_hotels" in text
     assert "suggest_rental_cars" in text
+
+
+def _flights_section(text: str) -> str:
+    bounds = agent._section_bounds(text.splitlines(), "flights")
+    assert bounds is not None, text
+    start, end = bounds
+    return "\n".join(text.splitlines()[start:end])
+
+
+def test_empty_flights_heading_is_refilled_from_the_failed_search():
+    agent.set_planner_today(_CLOCK)
+    try:
+        messages = [
+            HumanMessage(content="Trip from San Jose to Las Vegas, July 10 to July 20."),
+            ToolMessage(
+                agent.flight_fallback_message(
+                    "San Jose",
+                    "Las Vegas",
+                    date(2027, 7, 10),
+                    date(2027, 7, 20),
+                ),
+                name="search_flights",
+                tool_call_id="flights",
+            ),
+            HumanMessage(content="driver age is 54"),
+        ]
+        text = agent.apply_coordinator_checks("Flights:\n\nRental cars:\n- later", messages)
+    finally:
+        agent.set_planner_today(None)
+    section = _flights_section(text)
+    assert section.strip() != "Flights:"
+    assert "https://www.google.com/travel/flights?q=" in section
+    assert "Flights%20from%20SJC%20to%20LAS%20on%202027-07-10%20through%202027-07-20" in section
+    assert "https://www.kayak.com/flights/SJC-LAS/2027-07-10/2027-07-20" in section
+    assert "Rental cars:" in text
+
+
+@pytest.mark.asyncio
+async def test_kiwi_failure_links_stay_in_the_flights_section_on_the_next_turn(monkeypatch):
+    monkeypatch.setenv("TRIP_PLANNER_FAKE_LLM", "1")
+    agent.set_planner_today(_CLOCK)
+    agent.clear_mcp_cache()
+
+    async def fake_sleep(_seconds):
+        return None
+
+    async def fake_list(name):
+        from langchain_core.tools import StructuredTool
+
+        if name == "kiwi":
+            raise _http_403("https://mcp.kiwi.com")
+
+        async def sk_hotels_search(city: str = "", checkin: str = "", checkout: str = ""):
+            return f"Hotel: The D Las Vegas {checkin} {checkout}"
+
+        async def search(location: str = "", pickup_date: str = "", dropoff_date: str = "", age: int = 30):
+            return {
+                "results": [
+                    {
+                        "name": "Nissan Versa",
+                        "vendor": "Hertz",
+                        "price": 40,
+                        "currency": "USD",
+                        "booking_url": "https://cars.example/versa",
+                    }
+                ]
+            }
+
+        if name == "hotels":
+            return [
+                StructuredTool.from_function(
+                    coroutine=sk_hotels_search, name="sk_hotels_search", description="hotels"
+                )
+            ]
+        if name == "cars":
+            return [
+                StructuredTool.from_function(coroutine=search, name="search", description="cars")
+            ]
+        raise ConnectionError(name)
+
+    monkeypatch.setattr(agent.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(agent, "list_server_tools", fake_list)
+    planner = agent.build_graph()
+    try:
+        first = await planner.ainvoke(
+            {
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "Trip from San Jose to Las Vegas, July 10 to July 20.",
+                    }
+                ]
+            },
+            config={"recursion_limit": 40},
+        )
+        second = await planner.ainvoke(
+            {
+                "messages": [
+                    *first["messages"],
+                    {"role": "user", "content": "driver age is 54"},
+                ]
+            },
+            config={"recursion_limit": 40},
+        )
+    finally:
+        agent.set_planner_today(None)
+        agent.clear_mcp_cache()
+
+    text = agent.final_text(second)
+    section = _flights_section(text)
+    assert section.strip() != "Flights:"
+    assert "https://www.google.com/travel/flights?q=" in section
+    assert "Flights%20from%20SJC%20to%20LAS%20on%202027-07-10%20through%202027-07-20" in section
+    assert "https://www.kayak.com/flights/SJC-LAS/2027-07-10/2027-07-20" in section
+    assert "54" in text

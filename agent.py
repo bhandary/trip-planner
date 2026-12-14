@@ -534,43 +534,186 @@ def airport_args_for(args: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
-async def upfront_search_fallback(alt_tools: list[BaseTool], args: dict[str, Any]) -> str | None:
-    """Map an OctoTrip search onto Upfront get_locations + get_offers."""
-    locations = _tool_by_name(alt_tools, "get_locations")
-    offers = _tool_by_name(alt_tools, "get_offers")
-    if locations is None or offers is None:
+_UPFRONT_COUNTRY_CODES = {
+    "albania": "AL",
+    "greece": "GR",
+    "italy": "IT",
+    "mexico": "MX",
+    "poland": "PL",
+    "romania": "RO",
+    "slovakia": "SK",
+    "united states": "US",
+    "united states of america": "US",
+    "usa": "US",
+}
+
+
+def _upfront_clock(value: Any, default: str = "12:00") -> str:
+    """Upfront times are HH:MM. OctoTrip's own default is 12:00."""
+    match = re.fullmatch(r"(\d{1,2}):(\d{2})(?::\d{2})?", str(value or "").strip())
+    if not match:
+        return default
+    return f"{int(match.group(1)):02d}:{match.group(2)}"
+
+
+def _upfront_day(value: Any) -> str:
+    parsed = _parse_date(value)
+    if parsed:
+        return parsed.isoformat()
+    return str(value or "").strip()
+
+
+def _location_rows(result: Any) -> list[dict[str, Any]]:
+    """Rows from get_locations, including a JSON string or an MCP text block."""
+    rows: list[dict[str, Any]] = []
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            listed = node.get("locations")
+            if isinstance(listed, list):
+                rows.extend(item for item in listed if isinstance(item, dict))
+            for value in node.values():
+                if isinstance(value, (dict, list)):
+                    walk(value)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    payloads: list[Any] = []
+    data = _payload_data(result)
+    if isinstance(data, str):
+        payloads.extend(_json_values(data))
+    else:
+        payloads.append(data)
+    for payload in payloads:
+        walk(payload)
+    return rows
+
+
+def _norm_place(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", str(value or "").lower()).strip()
+
+
+def match_upfront_location(rows: list[dict[str, Any]], query: str) -> dict[str, Any] | None:
+    """Best catalog row for a city, airport name, or IATA code."""
+    folded = _norm_place(query)
+    if not folded:
         return None
-    location = (
+    if re.fullmatch(r"[a-z]{3}", folded):
+        code = folded.upper()
+        hits = [row for row in rows if str(row.get("iata_code") or "").upper() == code]
+        airports = [row for row in hits if "airport" in _norm_place(row.get("name"))]
+        if airports:
+            return airports[0]
+        if hits:
+            return hits[0]
+    best: dict[str, Any] | None = None
+    best_score = 0
+    for row in rows:
+        city = _norm_place(row.get("city"))
+        name = _norm_place(row.get("name"))
+        score = 0
+        if folded == city or folded == name:
+            score = 100
+        elif folded in name or (name and name in folded):
+            score = 80
+        elif folded in city or (city and city in folded):
+            score = 70
+        if "airport" in folded and "airport" in name:
+            score += 10
+        iata = str(row.get("iata_code") or "").lower()
+        if iata and iata in folded.split():
+            score += 30
+        if score > best_score:
+            best, best_score = row, score
+    return best if best_score >= 70 else None
+
+
+def upfront_offer_args(args: dict[str, Any], pickup: dict[str, Any], dropoff: dict[str, Any]) -> dict[str, str] | None:
+    """get_offers fields Upfront requires. There is no driver-age parameter."""
+    country = str(pickup.get("country") or "").strip()
+    code = _UPFRONT_COUNTRY_CODES.get(country.lower())
+    if not code:
+        return None
+    pickup_day = _upfront_day(_first_arg(args, ("pickup_date", "pickupDate", "from", "start_date")))
+    return_day = _upfront_day(_first_arg(args, ("dropoff_date", "dropoffDate", "to", "end_date")))
+    pickup_time = _upfront_clock(_first_arg(args, ("pickup_time", "pickupTime")))
+    return_time = _upfront_clock(_first_arg(args, ("dropoff_time", "dropoffTime")))
+    return {
+        "CustomerResidenceCountryCode": code,
+        "PickupDate": pickup_day,
+        "PickupTime": pickup_time,
+        "PickupCountry": country,
+        "PickupCity": str(pickup.get("city") or "").strip(),
+        "PickupLocationName": str(pickup.get("name") or "").strip(),
+        "ReturnDate": return_day,
+        "ReturnTime": return_time,
+        "ReturnCountry": str(dropoff.get("country") or country).strip(),
+        "ReturnCity": str(dropoff.get("city") or "").strip(),
+        "ReturnLocationName": str(dropoff.get("name") or "").strip(),
+    }
+
+
+def _place_queries(args: dict[str, Any]) -> list[str]:
+    raw = (
         args.get("location")
         or args.get("pickup")
         or args.get("pickup_location")
         or args.get("city")
         or ""
     )
-    pickup_date = args.get("pickup_date") or args.get("pickupDate") or args.get("from") or ""
-    dropoff_date = args.get("dropoff_date") or args.get("dropoffDate") or args.get("to") or ""
+    text = str(raw).strip()
+    queries = [text] if text else []
+    stripped = re.sub(r"\s+airport$", "", text, flags=re.I).strip()
+    if stripped and stripped not in queries:
+        queries.append(stripped)
+    return queries
+
+
+async def upfront_search_fallback(alt_tools: list[BaseTool], args: dict[str, Any]) -> str | None:
+    """Map an OctoTrip search onto Upfront get_locations + get_offers."""
+    locations = _tool_by_name(alt_tools, "get_locations")
+    offers = _tool_by_name(alt_tools, "get_offers")
+    if locations is None or offers is None:
+        return None
+    queries = _place_queries(args)
+    query = queries[0] if queries else ""
     try:
-        loc_result = await locations.ainvoke(_accepted_args(locations, {"location": location, "query": location}))
+        loc_result = await locations.ainvoke(_accepted_args(locations, {}))
     except Exception as exc:
-        loc_result = f"get_locations failed: {exc}"
-    offer_raw = {
-        "location": location,
-        "pickup_location": location,
-        "pickup": location,
-        "pickup_date": pickup_date,
-        "dropoff_date": dropoff_date,
-        "pickupDate": pickup_date,
-        "dropoffDate": dropoff_date,
-    }
+        return (
+            "OctoTrip search returned no results. Fallback source: Upfront Rentals. "
+            f"get_locations failed: {exc}"
+        )
+    rows = _location_rows(loc_result)
+    pickup = None
+    for candidate in queries:
+        pickup = match_upfront_location(rows, candidate)
+        if pickup is not None:
+            break
+    if pickup is None:
+        return (
+            "OctoTrip search returned no results. Fallback source: Upfront Rentals. "
+            f"No pickup location matching {query!r}. get_offers was not called."
+        )
+    drop_query = _first_arg(args, ("dropoff_location", "dropoff", "dropOffLocation"))
+    dropoff = match_upfront_location(rows, drop_query) if drop_query else None
+    offer_args = upfront_offer_args(args, pickup, dropoff or pickup)
+    if offer_args is None:
+        return (
+            "OctoTrip search returned no results. Fallback source: Upfront Rentals. "
+            f"No residence country code for {pickup.get('country')!r}. get_offers was not called."
+        )
     try:
-        offer_result = await offers.ainvoke(_accepted_args(offers, offer_raw) or offer_raw)
+        offer_result = await offers.ainvoke(_accepted_args(offers, offer_args) or offer_args)
     except Exception as exc:
         offer_result = f"get_offers failed: {exc}"
+    body = offer_result if isinstance(offer_result, str) else json.dumps(offer_result)
     return (
         "OctoTrip search returned no results. Fallback source: Upfront Rentals "
-        "(get_locations + get_offers).\n"
-        f"locations: {loc_result}\n"
-        f"offers: {offer_result}"
+        "(get_locations + get_offers). Upfront has no driver-age field; "
+        f"residence country {offer_args['CustomerResidenceCountryCode']} is the pickup country.\n"
+        f"offers: {body}"
     )
 
 
@@ -2571,6 +2714,75 @@ def _flight_fallback(state: dict[str, Any], request: str = "") -> str:
     return flight_fallback_message(origin, destination, start, end)
 
 
+def flight_fallback_from_messages(messages: list[Any], state: dict[str, Any] | None = None) -> str:
+    """Rebuild the Google Flights and Kayak links from the trip already on record."""
+    state = state or {}
+    facts = traveler_facts(messages)
+    human = _human_text(messages)
+    origin, destination = _route_labels(
+        human,
+        str(state.get("origin") or ""),
+        str(state.get("destination") or ""),
+    )
+    start = date.fromisoformat(facts["start_date"]) if facts.get("start_date") else None
+    end = date.fromisoformat(facts["end_date"]) if facts.get("end_date") else None
+    if start is None or end is None:
+        window_start, window_end = trip_window()
+        start = start or window_start
+        end = end or window_end
+    return flight_fallback_message(origin, destination, start, end)
+
+
+def _flight_source_failed(messages: list[Any]) -> bool:
+    """True when a flight search failed and none of them returned an itinerary."""
+    results = _flight_result_texts(messages)
+    if not results or any(_result_found_flights(item) for item in results):
+        return False
+    return any(_flight_request_failed(item) for item in results)
+
+
+def _section_bounds(lines: list[str], kind: str) -> tuple[int, int] | None:
+    """Heading through the line before the next section. A blank line ends the body."""
+    start = None
+    for index, line in enumerate(lines):
+        if _section_kind(line) == kind:
+            start = index
+            break
+    if start is None:
+        return None
+    end = start + 1
+    while end < len(lines):
+        if not lines[end].strip():
+            break
+        other = _section_kind(lines[end])
+        if other and other != kind:
+            break
+        end += 1
+    return start, end
+
+
+def ensure_flight_fallback_section(
+    answer: str,
+    messages: list[Any],
+    state: dict[str, Any] | None = None,
+) -> str:
+    """Put the search links under a Flights heading. An empty heading is not left in place."""
+    fallback = flight_fallback_from_messages(messages, state)
+    section = "Flights:\n" + fallback
+    lines = (answer or "").splitlines()
+    bounds = _section_bounds(lines, "flights")
+    if bounds is not None:
+        start, end = bounds
+        body = "\n".join(lines[start + 1 : end]).strip()
+        if body:
+            return answer
+        rebuilt = [*lines[:start], *section.splitlines(), *lines[end:]]
+        return _collapse_blank_lines("\n".join(rebuilt))
+    base = (answer or "").rstrip()
+    text = f"{base}\n\n{section}" if base else section
+    return _collapse_blank_lines(text)
+
+
 def _flight_request_failed(text: str) -> bool:
     """A Kiwi error, including HTTP 403. An empty search is not a failure."""
     if not text or _result_found_flights(text):
@@ -2974,28 +3186,50 @@ class CarOffer(NamedTuple):
 
 def _car_offer_from_node(node: dict[str, Any]) -> CarOffer | None:
     """One OctoTrip or Upfront offer. Ignore envelopes and field objects."""
-    name = node.get("name") or node.get("vehicle") or node.get("car") or node.get("model")
+    name = (
+        node.get("name")
+        or node.get("vehicle")
+        or node.get("car")
+        or node.get("model")
+        or node.get("VehicleType")
+    )
     if not isinstance(name, str) or not name.strip():
         return None
     price = node.get("price")
     if price in (None, "", []) or isinstance(price, (dict, list)):
-        price = node.get("total_price") or node.get("totalPrice")
+        price = node.get("total_price") or node.get("totalPrice") or node.get("TotalPrice")
     if price in (None, "", []) or isinstance(price, (dict, list)):
         return None
-    vendor = str(node.get("vendor") or node.get("supplier") or node.get("company") or "").strip()
+    vendor = str(
+        node.get("vendor") or node.get("supplier") or node.get("company") or node.get("Supplier") or ""
+    ).strip()
     link = str(
         node.get("booking_url")
         or node.get("bookingUrl")
         or node.get("deep_link")
         or node.get("url")
+        or node.get("BookingDeepLink")
         or ""
     ).strip()
     if not any(
         key in node
-        for key in ("vehicle", "vendor", "supplier", "booking_url", "bookingUrl", "category", "sipp", "car")
+        for key in (
+            "vehicle",
+            "vendor",
+            "supplier",
+            "booking_url",
+            "bookingUrl",
+            "category",
+            "sipp",
+            "car",
+            "VehicleType",
+            "TotalPrice",
+            "Supplier",
+            "OfferId",
+        )
     ):
         return None
-    currency = str(node.get("currency") or "").strip()
+    currency = str(node.get("currency") or node.get("CurrencyCode") or "").strip()
     if isinstance(price, float):
         amount = f"{price:.2f}"
     else:
@@ -4014,7 +4248,11 @@ def _replace_empty_flight_section(answer: str) -> str:
     return "\n".join(kept).strip()
 
 
-def apply_coordinator_checks(answer: str, messages: list[Any]) -> str:
+def apply_coordinator_checks(
+    answer: str,
+    messages: list[Any],
+    state: dict[str, Any] | None = None,
+) -> str:
     """Drop ungrounded venues, unconfirmed hours, mixed flight fields, and lost hotels."""
     restaurants = _tool_blob(messages, "suggest_restaurants")
     bars = _tool_blob(messages, "suggest_bars")
@@ -4059,6 +4297,8 @@ def apply_coordinator_checks(answer: str, messages: list[Any]) -> str:
         answer = replace_flight_section(answer, flight_record)
     elif _searches_found_no_flights(messages):
         answer = _replace_empty_flight_section(answer)
+    elif _flight_source_failed(messages):
+        answer = ensure_flight_fallback_section(answer, messages, state)
     else:
         answer = repair_flight_pairing(answer, flights)
         answer = separate_alternate_flights(answer, flights)
@@ -4076,7 +4316,7 @@ def coordinator_postcheck(state: dict[str, Any], runtime: Any) -> dict[str, Any]
     if not isinstance(last, AIMessage) or last.tool_calls or not last.content:
         return None
     text = _message_text(last.content)
-    updated = apply_coordinator_checks(text, messages)
+    updated = apply_coordinator_checks(text, messages, state)
     if updated == text:
         return None
     if last.id is None:
