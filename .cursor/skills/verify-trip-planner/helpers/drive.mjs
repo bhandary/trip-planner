@@ -100,17 +100,30 @@ async function waitText(page, text, timeout) {
 
 async function send(page, text) {
   const box = page.getByPlaceholder("City, dates, and who is going");
+  const button = page.getByRole("button", { name: "Send" });
   await box.waitFor();
-  // fill() sets the DOM value without updating this controlled textarea, so Send stays disabled.
-  await box.evaluate((el, value) => {
-    const setter = Object.getOwnPropertyDescriptor(
-      window.HTMLTextAreaElement.prototype,
-      "value",
-    ).set;
-    setter.call(el, value);
-    el.dispatchEvent(new Event("input", { bubbles: true }));
-  }, text);
-  await page.getByRole("button", { name: "Send" }).click();
+  // The composer is a controlled textarea. Setting it before hydration finishes
+  // leaves Send disabled, so retry until React has accepted the text.
+  let sent = false;
+  let lastError;
+  for (let attempt = 0; attempt < 20 && !sent; attempt += 1) {
+    await box.evaluate((el, value) => {
+      const setter = Object.getOwnPropertyDescriptor(
+        window.HTMLTextAreaElement.prototype,
+        "value",
+      ).set;
+      setter.call(el, value);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    }, text);
+    try {
+      await button.click({ timeout: 1000 });
+      sent = true;
+    } catch (err) {
+      lastError = err;
+      await page.waitForTimeout(250);
+    }
+  }
+  if (!sent) throw lastError;
   await page
     .getByRole("button", { name: "Cancel" })
     .waitFor({ state: "visible", timeout: 20000 })
