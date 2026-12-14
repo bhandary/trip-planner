@@ -13,7 +13,6 @@ import {
   DO_NOT_RENDER_ID_PREFIX,
   ensureToolCallsHaveResponses,
 } from "@/lib/ensure-tool-responses";
-import { LangGraphLogoSVG } from "../icons/langgraph";
 import { TooltipIconButton } from "./tooltip-icon-button";
 import {
   ArrowDown,
@@ -109,6 +108,33 @@ function OpenGitHubRepo() {
         </TooltipContent>
       </Tooltip>
     </TooltipProvider>
+  );
+}
+
+const STARTER_PROMPTS = [
+  "Plan 3 days in Lisbon in March",
+  "Weekend in Lisbon for two from San Francisco",
+];
+
+function HistoryToggle({
+  open,
+  onToggle,
+}: {
+  open: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <Button
+      className="hover:bg-gray-100"
+      variant="ghost"
+      onClick={onToggle}
+    >
+      {open ? (
+        <PanelRightOpen className="size-5" />
+      ) : (
+        <PanelRightClose className="size-5" />
+      )}
+    </Button>
   );
 }
 
@@ -219,9 +245,9 @@ export function Thread() {
     prevMessageLength.current = messages.length;
   }, [messages]);
 
-  const handleSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    if ((input.trim().length === 0 && contentBlocks.length === 0) || isLoading)
+  const sendMessage = (text: string) => {
+    const trimmed = text.trim();
+    if ((trimmed.length === 0 && contentBlocks.length === 0) || isLoading)
       return;
     setFirstTokenReceived(false);
 
@@ -229,7 +255,7 @@ export function Thread() {
       id: uuidv4(),
       type: "human",
       content: [
-        ...(input.trim().length > 0 ? [{ type: "text", text: input }] : []),
+        ...(trimmed.length > 0 ? [{ type: "text", text: trimmed }] : []),
         ...contentBlocks,
       ] as Message["content"],
     };
@@ -259,6 +285,11 @@ export function Thread() {
 
     setInput("");
     setContentBlocks([]);
+  };
+
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    sendMessage(input);
   };
 
   const handleRegenerate = (
@@ -338,17 +369,10 @@ export function Thread() {
               <div className="absolute top-0 left-0 z-10 flex w-full items-center justify-between gap-3 p-2 pl-4">
                 <div>
                   {(!chatHistoryOpen || !isLargeScreen) && (
-                    <Button
-                      className="hover:bg-gray-100"
-                      variant="ghost"
-                      onClick={() => setChatHistoryOpen((p) => !p)}
-                    >
-                      {chatHistoryOpen ? (
-                        <PanelRightOpen className="size-5" />
-                      ) : (
-                        <PanelRightClose className="size-5" />
-                      )}
-                    </Button>
+                    <HistoryToggle
+                      open={!!chatHistoryOpen}
+                      onToggle={() => setChatHistoryOpen((p) => !p)}
+                    />
                   )}
                 </div>
                 <div className="absolute top-2 right-4 flex items-center">
@@ -361,17 +385,10 @@ export function Thread() {
                 <div className="relative flex items-center justify-start gap-2">
                   <div className="absolute left-0 z-10">
                     {(!chatHistoryOpen || !isLargeScreen) && (
-                      <Button
-                        className="hover:bg-gray-100"
-                        variant="ghost"
-                        onClick={() => setChatHistoryOpen((p) => !p)}
-                      >
-                        {chatHistoryOpen ? (
-                          <PanelRightOpen className="size-5" />
-                        ) : (
-                          <PanelRightClose className="size-5" />
-                        )}
-                      </Button>
+                      <HistoryToggle
+                        open={!!chatHistoryOpen}
+                        onToggle={() => setChatHistoryOpen((p) => !p)}
+                      />
                     )}
                   </div>
                   <motion.button
@@ -386,12 +403,8 @@ export function Thread() {
                       damping: 30,
                     }}
                   >
-                    <LangGraphLogoSVG
-                      width={32}
-                      height={32}
-                    />
                     <span className="text-xl font-semibold tracking-tight">
-                      Agent Chat
+                      Trip planner
                     </span>
                   </motion.button>
                   <ConnectedHost apiUrl={stream.apiUrl} />
@@ -462,12 +475,29 @@ export function Thread() {
                 footer={
                   <div className="sticky bottom-0 flex flex-col items-center gap-8 bg-white">
                     {!chatStarted && (
-                      <>
-                        <div className="flex items-center gap-3">
-                          <LangGraphLogoSVG className="h-8 flex-shrink-0" />
+                      <div className="flex w-full max-w-3xl flex-col items-center gap-4">
+                        <div className="text-center">
                           <h1 className="text-2xl font-semibold tracking-tight">
-                            Agent Chat
+                            Trip planner
                           </h1>
+                          <p className="text-muted-foreground mt-1 text-sm">
+                            City, dates, and who is going. One request covers
+                            flights, hotels, cars, restaurants, and bars.
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap justify-center gap-2">
+                          {STARTER_PROMPTS.map((prompt) => (
+                            <Button
+                              key={prompt}
+                              type="button"
+                              variant="outline"
+                              className="h-auto px-3 py-2 text-left whitespace-normal"
+                              disabled={isLoading}
+                              onClick={() => sendMessage(prompt)}
+                            >
+                              {prompt}
+                            </Button>
+                          ))}
                         </div>
                         <Image
                           src="/banner.webp"
@@ -476,9 +506,9 @@ export function Thread() {
                           height={800}
                           sizes="(min-width: 48rem) 48rem, 100vw"
                           priority
-                          className="mx-auto h-auto w-full max-w-3xl"
+                          className="mx-auto h-auto max-h-52 w-full max-w-3xl object-cover object-top"
                         />
-                      </>
+                      </div>
                     )}
 
                     <ScrollToBottom className="animate-in fade-in-0 zoom-in-95 absolute bottom-full left-1/2 mb-4 -translate-x-1/2" />
@@ -517,7 +547,7 @@ export function Thread() {
                               form?.requestSubmit();
                             }
                           }}
-                          placeholder="Type your message..."
+                          placeholder="City, dates, and who is going"
                           className="field-sizing-content resize-none border-none bg-transparent p-3.5 pb-0 shadow-none ring-0 outline-none focus:ring-0 focus:outline-none"
                         />
 
