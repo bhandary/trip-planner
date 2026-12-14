@@ -6,6 +6,7 @@ from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import ToolException
@@ -40,8 +41,11 @@ def _reset_caches(monkeypatch):
     monkeypatch.delenv("TAVILY_API_KEY", raising=False)
     monkeypatch.delenv("TRIP_PLANNER_MODEL", raising=False)
     monkeypatch.delenv("OPENAI_MODEL", raising=False)
+    monkeypatch.delenv("TRIP_PLANNER_TODAY", raising=False)
+    agent.set_planner_today(None)
     clear_mcp_cache()
     yield
+    agent.set_planner_today(None)
     clear_mcp_cache()
 
 
@@ -2868,3 +2872,218 @@ def test_day_plan_and_ground_transport_after_flights_are_kept():
     assert "Option 2: Delta DL100" not in text
     assert "Fare: 380 EUR" not in text
     assert "2. Delta DL100 — 380 EUR" not in text
+
+
+_CLOCK = date(2026, 12, 14)
+
+
+def test_yearless_date_already_past_this_year_uses_next_year():
+    start, end = agent.requested_trip_dates("July 10", today=_CLOCK)
+    assert start == date(2027, 7, 10)
+    assert end is None
+
+
+def test_yearless_date_later_this_year_stays_this_year():
+    start, _end = agent.requested_trip_dates("December 20", today=_CLOCK)
+    assert start == date(2026, 12, 20)
+
+
+def test_yearless_today_counts_as_today():
+    start, _end = agent.requested_trip_dates("December 14", today=_CLOCK)
+    assert start == date(2026, 12, 14)
+
+
+def test_yearless_range_crossing_new_year_rolls_the_end_forward():
+    start, end = agent.requested_trip_dates("Dec 28 to Jan 3", today=_CLOCK)
+    assert start == date(2026, 12, 28)
+    assert end == date(2027, 1, 3)
+
+
+def test_injected_clock_is_used_when_today_is_not_passed():
+    agent.set_planner_today(_CLOCK)
+    try:
+        start, end = agent.requested_trip_dates("July 10 to July 20")
+    finally:
+        agent.set_planner_today(None)
+    assert start == date(2027, 7, 10)
+    assert end == date(2027, 7, 20)
+
+
+def _http_403(url: str) -> httpx.HTTPStatusError:
+    request = httpx.Request("POST", url)
+    response = httpx.Response(403, request=request)
+    return httpx.HTTPStatusError("403 Forbidden", request=request, response=response)
+
+
+@pytest.mark.asyncio
+async def test_follow_up_driver_age_updates_state_and_footer(monkeypatch):
+    monkeypatch.setenv("TRIP_PLANNER_FAKE_LLM", "1")
+    agent.set_planner_today(_CLOCK)
+    agent.clear_mcp_cache()
+
+    async def fake_sleep(_seconds):
+        return None
+
+    async def fake_list(name):
+        raise ConnectionError(f"{name} offline in test")
+
+    monkeypatch.setattr(agent.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(agent, "list_server_tools", fake_list)
+    planner = agent.build_graph()
+    try:
+        first = await planner.ainvoke(
+            {
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "Trip from San Jose to Las Vegas, July 10 to July 20.",
+                    }
+                ]
+            },
+            config={"recursion_limit": 40},
+        )
+        assert first.get("start_date") == "2027-07-10"
+        assert first.get("end_date") == "2027-07-20"
+        assert "assumed driver age 30 — tell me yours if different" in agent.final_text(first)
+
+        second = await planner.ainvoke(
+            {
+                "messages": [
+                    *first["messages"],
+                    {"role": "user", "content": "driver age is 54"},
+                ]
+            },
+            config={"recursion_limit": 40},
+        )
+    finally:
+        agent.set_planner_today(None)
+        agent.clear_mcp_cache()
+
+    assert str(second.get("driver_age")) == "54"
+    text = agent.final_text(second)
+    assert "assumed driver age 30" not in text
+    assert "54" in text
+
+
+@pytest.mark.asyncio
+async def test_follow_up_dates_replace_saved_trip_dates(monkeypatch):
+    monkeypatch.setenv("TRIP_PLANNER_FAKE_LLM", "1")
+    agent.set_planner_today(_CLOCK)
+    agent.clear_mcp_cache()
+
+    async def fake_sleep(_seconds):
+        return None
+
+    async def fake_list(name):
+        raise ConnectionError(f"{name} offline in test")
+
+    monkeypatch.setattr(agent.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(agent, "list_server_tools", fake_list)
+    planner = agent.build_graph()
+    try:
+        first = await planner.ainvoke(
+            {
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "Trip from San Jose to Las Vegas, July 10 to July 20.",
+                    }
+                ]
+            },
+            config={"recursion_limit": 40},
+        )
+        second = await planner.ainvoke(
+            {
+                "messages": [
+                    *first["messages"],
+                    {"role": "user", "content": "December 28 to January 3"},
+                ]
+            },
+            config={"recursion_limit": 40},
+        )
+    finally:
+        agent.set_planner_today(None)
+        agent.clear_mcp_cache()
+
+    assert second.get("start_date") == "2026-12-28"
+    assert second.get("end_date") == "2027-01-03"
+
+
+@pytest.mark.asyncio
+async def test_kiwi_403_returns_search_links_and_other_searches_continue(monkeypatch):
+    monkeypatch.setenv("TRIP_PLANNER_FAKE_LLM", "1")
+    agent.set_planner_today(_CLOCK)
+    agent.clear_mcp_cache()
+
+    async def fake_sleep(_seconds):
+        return None
+
+    async def fake_list(name):
+        from langchain_core.tools import StructuredTool
+
+        if name == "kiwi":
+            raise _http_403("https://mcp.kiwi.com")
+
+        async def sk_hotels_search(city: str = "", checkin: str = "", checkout: str = ""):
+            return f"Hotel: The D Las Vegas {checkin} {checkout}"
+
+        async def search(location: str = "", pickup_date: str = "", dropoff_date: str = "", age: int = 30):
+            return {
+                "results": [
+                    {
+                        "name": "Nissan Versa",
+                        "vendor": "Hertz",
+                        "price": 40,
+                        "currency": "USD",
+                        "booking_url": "https://cars.example/versa",
+                    }
+                ]
+            }
+
+        if name == "hotels":
+            return [
+                StructuredTool.from_function(
+                    coroutine=sk_hotels_search, name="sk_hotels_search", description="hotels"
+                )
+            ]
+        if name == "cars":
+            return [
+                StructuredTool.from_function(coroutine=search, name="search", description="cars")
+            ]
+        raise ConnectionError(name)
+
+    monkeypatch.setattr(agent.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(agent, "list_server_tools", fake_list)
+    planner = agent.build_graph()
+    try:
+        final = await planner.ainvoke(
+            {
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "Trip from San Jose to Las Vegas, July 10 to July 20.",
+                    }
+                ]
+            },
+            config={"recursion_limit": 40},
+        )
+    finally:
+        agent.set_planner_today(None)
+        agent.clear_mcp_cache()
+
+    text = agent.final_text(final)
+    assert "Live flight search isn't available right now." in text
+    assert "https://www.google.com/travel/flights?q=" in text
+    assert "Flights%20from%20SJC%20to%20LAS%20on%202027-07-10%20through%202027-07-20" in text
+    assert "https://www.kayak.com/flights/SJC-LAS/2027-07-10/2027-07-20" in text
+    assert "in the past" not in text.lower()
+    called = {
+        call["name"]
+        for message in final["messages"]
+        if isinstance(message, AIMessage)
+        for call in (message.tool_calls or [])
+    }
+    assert "search_hotels" in called
+    assert "suggest_rental_cars" in called
+    assert "search_hotels" in text
+    assert "suggest_rental_cars" in text
