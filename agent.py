@@ -18,12 +18,13 @@ import re
 import uuid
 from datetime import date, timedelta
 from typing import Any, Awaitable, Callable, NamedTuple
+from urllib.parse import quote
 
 from dotenv import load_dotenv
 from langchain.agents import AgentState, create_agent
 from langchain.agents.middleware import after_model, before_model, wrap_tool_call
 from langchain.chat_models import init_chat_model
-from langchain.messages import AIMessage, HumanMessage, ToolMessage
+from langchain.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain.tools import ToolRuntime, tool
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import BaseMessage
@@ -47,6 +48,9 @@ _RUN_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar("trip_plann
 _RUNS: dict[str, dict[str, Any]] = {}
 _LATEST: dict[str, Any] = {}
 _WINDOW: dict[str, Any] = {"start": None, "end": None}
+_PLANNER_TODAY: contextvars.ContextVar[date | None] = contextvars.ContextVar(
+    "trip_planner_today", default=None
+)
 
 RETRYABLE_MCP_CODES = {-32603}
 DEFAULT_MODEL = "openai:gpt-4.1-mini"
@@ -207,9 +211,9 @@ def stashed_record(kind: str) -> dict[str, Any] | None:
     return None
 
 
-def bind_trip_window(text: str) -> None:
+def bind_trip_window(text: str, today: date | None = None) -> None:
     """Remember the traveler's start and end dates for flight calls that omit one of them."""
-    start, end = requested_trip_dates(text or "")
+    start, end = requested_trip_dates(text or "", today=today)
     if start and end:
         _WINDOW["start"] = start
         _WINDOW["end"] = end
@@ -219,13 +223,59 @@ def trip_window() -> tuple[Any, Any]:
     return _WINDOW.get("start"), _WINDOW.get("end")
 
 
-def _open_capture(state: dict[str, Any], runtime: Any) -> None:
-    """Start a fresh bag before the first model call. Later calls keep tool captures."""
-    messages = state.get("messages") or []
+_FACTS_PREFIX = "Resolved trip facts:"
+
+
+def _facts_note(facts: dict[str, str]) -> str:
+    if not facts.get("start_date") and not facts.get("driver_age"):
+        return ""
+    bits: list[str] = []
+    if facts.get("start_date"):
+        if facts.get("end_date"):
+            bits.append(f"dates {facts['start_date']} to {facts['end_date']}")
+        else:
+            bits.append(f"dates {facts['start_date']}")
+    if facts.get("driver_age"):
+        bits.append(f"driver age {facts['driver_age']}")
+    return (
+        f"{_FACTS_PREFIX} " + "; ".join(bits) + ". "
+        "Search flights, hotels, and cars for these dates."
+    )
+
+
+def _latest_facts_note(messages: list[Any]) -> str:
+    latest = ""
+    for message in messages or []:
+        content = message.get("content") if isinstance(message, dict) else getattr(message, "content", "")
+        text = _message_text(content)
+        if text.startswith(_FACTS_PREFIX):
+            latest = text
+    return latest
+
+
+def _remember_trip_facts(facts: dict[str, str]) -> None:
+    if facts.get("start_date") and facts.get("end_date"):
+        _WINDOW["start"] = date.fromisoformat(facts["start_date"])
+        _WINDOW["end"] = date.fromisoformat(facts["end_date"])
+
+
+def _open_capture(state: dict[str, Any], runtime: Any) -> dict[str, Any] | None:
+    """Start a fresh bag before the first model call. Every turn re-reads the traveler."""
+    messages = list(state.get("messages") or [])
     seen_tool = any(getattr(message, "type", None) == "tool" or isinstance(message, ToolMessage) for message in messages)
     begin_capture(reset=not seen_tool)
-    if not seen_tool:
-        bind_trip_window(_human_text(messages))
+    facts = traveler_facts(messages)
+    _remember_trip_facts(facts)
+    update: dict[str, Any] = {}
+    for key, value in facts.items():
+        if state.get(key) != value:
+            update[key] = value
+    if "start_date" in facts and "end_date" not in facts and state.get("end_date"):
+        update["end_date"] = ""
+    note = _facts_note(facts)
+    if note and _latest_facts_note(messages) != note:
+        update["messages"] = [SystemMessage(content=note, id=str(uuid.uuid4()))]
+    return update or None
 
 
 def _lock() -> asyncio.Lock:
@@ -244,8 +294,16 @@ def _error_code(exc: BaseException) -> int | None:
     return own if isinstance(own, int) else None
 
 
+def _status_code(exc: BaseException) -> int | None:
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None)
+    return status if isinstance(status, int) else None
+
+
 def _retryable(exc: BaseException) -> bool:
     if isinstance(exc, ToolException):
+        return False
+    if _status_code(exc) == 403 or re.search(r"\b403\b", str(exc)):
         return False
     code = _error_code(exc)
     if code is None:
@@ -430,14 +488,21 @@ def driver_age_note(age: Any) -> str:
     return f"Driver age {age} was taken from the request."
 
 
+_DRIVER_AGE_PATTERNS = (
+    re.compile(r"\bdriver(?:'s|s)?\s+age(?:\s+is|\s*[:=])?\s+(\d{2})\b", re.I),
+    re.compile(r"\b(?:age|aged)(?:\s+is|\s*[:=])?\s+(\d{2})\b", re.I),
+    re.compile(r"\b(\d{2})\s*(?:years?\s*old|-year-old)\b", re.I),
+)
+
+
 def stated_driver_age(text: str) -> str | None:
-    match = re.search(r"\b(?:age|aged)\s+(\d{2})\b", text or "", re.I)
-    if match:
-        return match.group(1)
-    match = re.search(r"\b(\d{2})\s*(?:years?\s*old|-year-old)\b", text or "", re.I)
-    if match:
-        return match.group(1)
-    return None
+    """Last age the traveler stated. A later mention replaces an earlier one."""
+    found: tuple[int, str] | None = None
+    for pattern in _DRIVER_AGE_PATTERNS:
+        for match in pattern.finditer(text or ""):
+            if found is None or match.start() >= found[0]:
+                found = (match.start(), match.group(1))
+    return None if found is None else found[1]
 
 
 def airport_args_for(args: dict[str, Any]) -> dict[str, Any] | None:
@@ -1133,6 +1198,9 @@ class TripState(AgentState):
     destination: NotRequired[str]
     guest_count: NotRequired[str]
     genre: NotRequired[str]
+    start_date: NotRequired[str]
+    end_date: NotRequired[str]
+    driver_age: NotRequired[str]
 
 
 _DATE_PATTERNS = (
@@ -1588,7 +1656,41 @@ _MONTH_RE = (
 )
 
 
-def _parse_date(value: Any) -> date | None:
+def set_planner_today(today: date | None) -> None:
+    """Pin the clock used when a traveler omits the year. ``None`` uses the real date."""
+    _PLANNER_TODAY.set(today)
+
+
+def planner_today(today: date | None = None) -> date:
+    """Injected clock, else ``TRIP_PLANNER_TODAY``, else the real date."""
+    if today is not None:
+        return today
+    pinned = _PLANNER_TODAY.get()
+    if pinned is not None:
+        return pinned
+    raw = os.getenv("TRIP_PLANNER_TODAY", "").strip()
+    matched = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", raw)
+    if matched:
+        try:
+            return date(int(matched.group(1)), int(matched.group(2)), int(matched.group(3)))
+        except ValueError:
+            pass
+    return date.today()
+
+
+def _next_on_or_after(month: int, day: int, anchor: date) -> date | None:
+    """Next month/day on or after ``anchor``, including ``anchor`` itself."""
+    for year in range(anchor.year, anchor.year + 8):
+        try:
+            candidate = date(year, month, day)
+        except ValueError:
+            continue
+        if candidate >= anchor:
+            return candidate
+    return None
+
+
+def _parse_date(value: Any, today: date | None = None) -> date | None:
     text = str(value or "")
     match = re.search(r"(\d{4})-(\d{2})-(\d{2})", text)
     if match:
@@ -1603,35 +1705,87 @@ def _parse_date(value: Any) -> date | None:
         except ValueError:
             return None
     match = re.search(rf"\b{_MONTH_RE}\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:,?\s+(\d{{4}}))?", text, re.I)
-    if match and match.group(3):
-        try:
-            return date(int(match.group(3)), _MONTHS[match.group(1)[:3].lower()], int(match.group(2)))
-        except ValueError:
-            return None
+    if match:
+        month = _MONTHS[match.group(1)[:3].lower()]
+        day = int(match.group(2))
+        if match.group(3):
+            try:
+                return date(int(match.group(3)), month, day)
+            except ValueError:
+                return None
+        return _next_on_or_after(month, day, planner_today(today))
     match = re.search(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+{_MONTH_RE}(?:\s+(\d{{4}}))?", text, re.I)
-    if match and match.group(3):
-        try:
-            return date(int(match.group(3)), _MONTHS[match.group(2)[:3].lower()], int(match.group(1)))
-        except ValueError:
-            return None
+    if match:
+        month = _MONTHS[match.group(2)[:3].lower()]
+        day = int(match.group(1))
+        if match.group(3):
+            try:
+                return date(int(match.group(3)), month, day)
+            except ValueError:
+                return None
+        return _next_on_or_after(month, day, planner_today(today))
     return None
 
 
-def iter_dates(text: str) -> list[date]:
-    """Dates in reading order. ISO, dd/mm/yyyy, and named months with a year."""
-    found: list[tuple[int, date]] = []
-    patterns = (
-        r"\d{4}-\d{2}-\d{2}",
-        r"\b\d{1,2}/\d{1,2}/\d{4}\b",
-        rf"\b{_MONTH_RE}\s+\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s+\d{{4}})",
-        rf"\b\d{{1,2}}(?:st|nd|rd|th)?\s+{_MONTH_RE}(?:\s+\d{{4}})",
+_DATE_TOKEN_RE = re.compile(
+    r"\d{4}-\d{2}-\d{2}"
+    r"|\b\d{1,2}/\d{1,2}/\d{4}\b"
+    rf"|\b{_MONTH_RE}\s+\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s+\d{{4}})?"
+    rf"|\b\d{{1,2}}(?:st|nd|rd|th)?\s+{_MONTH_RE}(?:\s+\d{{4}})?"
+    ,
+    re.I,
+)
+
+
+def _token_parts(token: str) -> tuple[int, int, int | None] | None:
+    """Month, day, and year when the token states one."""
+    iso = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", token)
+    if iso:
+        return int(iso.group(2)), int(iso.group(3)), int(iso.group(1))
+    slash = re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", token)
+    if slash:
+        return int(slash.group(2)), int(slash.group(1)), int(slash.group(3))
+    named = re.fullmatch(
+        rf"{_MONTH_RE}\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:,?\s+(\d{{4}}))?",
+        token,
+        re.I,
     )
-    for pattern in patterns:
-        for match in re.finditer(pattern, text or "", re.I):
-            parsed = _parse_date(match.group(0))
-            if parsed:
-                found.append((match.start(), parsed))
-    found.sort(key=lambda item: item[0])
+    if named:
+        year = int(named.group(3)) if named.group(3) else None
+        return _MONTHS[named.group(1)[:3].lower()], int(named.group(2)), year
+    named = re.fullmatch(
+        rf"(\d{{1,2}})(?:st|nd|rd|th)?\s+{_MONTH_RE}(?:\s+(\d{{4}}))?",
+        token,
+        re.I,
+    )
+    if named:
+        year = int(named.group(3)) if named.group(3) else None
+        return _MONTHS[named.group(2)[:3].lower()], int(named.group(1)), year
+    return None
+
+
+def iter_dates(text: str, today: date | None = None) -> list[date]:
+    """Dates in reading order. A missing year is the next future occurrence."""
+    anchor = planner_today(today)
+    found: list[tuple[int, date]] = []
+    for match in _DATE_TOKEN_RE.finditer(text or ""):
+        parts = _token_parts(match.group(0))
+        if parts is None:
+            continue
+        month, day, year = parts
+        if year is not None:
+            try:
+                parsed = date(year, month, day)
+            except ValueError:
+                continue
+            if parsed > anchor:
+                anchor = parsed
+        else:
+            parsed = _next_on_or_after(month, day, anchor)
+            if parsed is None:
+                continue
+            anchor = parsed
+        found.append((match.start(), parsed))
     ordered: list[date] = []
     seen: set[date] = set()
     for _, parsed in found:
@@ -1641,15 +1795,57 @@ def iter_dates(text: str) -> list[date]:
     return ordered
 
 
-def requested_trip_dates(text: str) -> tuple[date | None, date | None]:
-    """Earliest and latest concrete dates in a trip request."""
-    dates = iter_dates(text)
+def requested_trip_dates(
+    text: str, today: date | None = None
+) -> tuple[date | None, date | None]:
+    """Earliest and latest concrete dates in one trip request."""
+    dates = iter_dates(text, today=today)
     if len(dates) >= 2:
         ordered = sorted(dates)
         return ordered[0], ordered[-1]
     if len(dates) == 1:
         return dates[0], None
     return None, None
+
+
+def _human_turns(messages: list[Any]) -> list[str]:
+    turns: list[str] = []
+    for message in messages or []:
+        if isinstance(message, dict):
+            role = message.get("role") or message.get("type") or ""
+            if role not in {"human", "user"}:
+                continue
+            content = message.get("content")
+        elif getattr(message, "type", None) == "human" or isinstance(message, HumanMessage):
+            content = getattr(message, "content", None)
+        else:
+            continue
+        text = _message_text(content).strip()
+        if text:
+            turns.append(text)
+    return turns
+
+
+def traveler_facts(messages: list[Any], today: date | None = None) -> dict[str, str]:
+    """Dates and driver age from every human turn. The latest statement wins."""
+    start: date | None = None
+    end: date | None = None
+    age: str | None = None
+    for text in _human_turns(messages):
+        found_start, found_end = requested_trip_dates(text, today=today)
+        if found_start:
+            start, end = found_start, found_end
+        found_age = stated_driver_age(text)
+        if found_age:
+            age = found_age
+    facts: dict[str, str] = {}
+    if start:
+        facts["start_date"] = start.isoformat()
+    if end:
+        facts["end_date"] = end.isoformat()
+    if age:
+        facts["driver_age"] = age
+    return facts
 
 
 def _looks_like_itinerary(node: dict[str, Any]) -> bool:
@@ -2257,6 +2453,125 @@ def stash_flight_search(search: dict[str, Any]) -> None:
 
 NO_FLIGHTS_FOUND = "No flights found for these dates."
 FLIGHT_SOURCE_UNAVAILABLE = "The flight source is unavailable."
+LIVE_FLIGHT_SEARCH_UNAVAILABLE = "Live flight search isn't available right now."
+_AIRPORT_CODES = {
+    "las vegas": "LAS",
+    "lisbon": "LIS",
+    "london": "LHR",
+    "los angeles": "LAX",
+    "new york": "JFK",
+    "oakland": "OAK",
+    "porto": "OPO",
+    "san francisco": "SFO",
+    "san jose": "SJC",
+}
+
+
+def airport_code(place: str) -> str:
+    """IATA code when the city is known. A code already in the text is kept."""
+    text = re.sub(r"\s+", " ", (place or "").strip())
+    if not text or text.lower() == "unspecified":
+        return ""
+    if re.fullmatch(r"[A-Za-z]{3}", text):
+        return text.upper()
+    key = re.sub(r"\s+airport$", "", text.lower()).strip(" .,")
+    return _AIRPORT_CODES.get(key, text)
+
+
+def _place_after(label: str, text: str) -> str:
+    match = re.search(
+        rf"\b{label}\s+([A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+)?)",
+        text or "",
+    )
+    return match.group(1) if match else ""
+
+
+def _route_labels(text: str, origin: str = "", destination: str = "") -> tuple[str, str]:
+    found_origin = _place_after("from", text)
+    found_dest = _place_after("to", text)
+    if not found_dest:
+        inferred = _infer_destination(text)
+        if inferred != "unspecified":
+            found_dest = inferred
+    if not found_origin and origin and origin.lower() != "unspecified":
+        found_origin = origin
+    if not found_dest and destination and destination.lower() != "unspecified":
+        found_dest = destination
+    return found_origin or "origin", found_dest or "destination"
+
+
+def flight_search_links(
+    origin: str,
+    destination: str,
+    start: date | None,
+    end: date | None,
+) -> tuple[str, str]:
+    """Google Flights and Kayak search URLs. Route and dates are URL-encoded."""
+    origin_label = airport_code(origin) or origin or "origin"
+    dest_label = airport_code(destination) or destination or "destination"
+    origin_part = quote(origin_label, safe="")
+    dest_part = quote(dest_label, safe="")
+    start_part = quote(start.isoformat(), safe="") if start else ""
+    end_part = quote(end.isoformat(), safe="") if end else ""
+    query = f"Flights from {origin_label} to {dest_label}"
+    if start:
+        query += f" on {start.isoformat()}"
+    if end:
+        query += f" through {end.isoformat()}"
+    google = "https://www.google.com/travel/flights?q=" + quote(query, safe="")
+    kayak_path = f"{origin_part}-{dest_part}"
+    if start_part and end_part:
+        kayak_path += f"/{start_part}/{end_part}"
+    elif start_part:
+        kayak_path += f"/{start_part}"
+    return google, f"https://www.kayak.com/flights/{kayak_path}"
+
+
+def flight_fallback_message(
+    origin: str,
+    destination: str,
+    start: date | None,
+    end: date | None,
+) -> str:
+    google, kayak = flight_search_links(origin, destination, start, end)
+    return (
+        f"{LIVE_FLIGHT_SEARCH_UNAVAILABLE}\n"
+        f"Google Flights: {google}\n"
+        f"Kayak: {kayak}"
+    )
+
+
+def _flight_fallback(state: dict[str, Any], request: str = "") -> str:
+    messages = list(state.get("messages") or [])
+    facts = traveler_facts(messages)
+    human = _human_text(messages)
+    if request:
+        human = f"{human}\n{request}"
+    origin, destination = _route_labels(
+        human,
+        str(state.get("origin") or ""),
+        str(state.get("destination") or ""),
+    )
+    start = date.fromisoformat(facts["start_date"]) if facts.get("start_date") else None
+    end = date.fromisoformat(facts["end_date"]) if facts.get("end_date") else None
+    if start is None or end is None:
+        window_start, window_end = trip_window()
+        start = start or window_start
+        end = end or window_end
+    return flight_fallback_message(origin, destination, start, end)
+
+
+def _flight_request_failed(text: str) -> bool:
+    """A Kiwi error, including HTTP 403. An empty search is not a failure."""
+    if not text or _result_found_flights(text):
+        return False
+    if NO_FLIGHTS_FOUND in text and "403" not in text:
+        return False
+    if re.search(r"\b403\b|forbidden", text, re.I):
+        return True
+    if FLIGHT_SOURCE_UNAVAILABLE in text or LIVE_FLIGHT_SEARCH_UNAVAILABLE in text:
+        return True
+    return bool(re.search(r"\b(?:timed?\s*out|timeout|unavailable)\b", text, re.I))
 _FLIGHT_OUTAGE = re.compile(r"unavailable|time-?d?\s*out|rate[\s-]*limit", re.I)
 
 
@@ -3814,7 +4129,15 @@ def attach_flight_binding(tool: BaseTool) -> BaseTool:
 
     async def wrapped(**kwargs: Any) -> Any:
         prepared = complete_flight_args(kwargs)
-        value = await original(**prepared)
+        try:
+            value = await original(**prepared)
+        except Exception as exc:
+            status = _status_code(exc)
+            detail = f"HTTP {status}" if status else str(exc)
+            failed = f"{FLIGHT_SOURCE_UNAVAILABLE} {detail}".strip()
+            if getattr(tool, "response_format", "content") == "content_and_artifact":
+                return (failed, None)
+            return failed
         content, artifact = value if isinstance(value, tuple) and len(value) == 2 else (value, None)
         payload = _coerce_payload(content)
         items = _walk_itineraries(payload)
@@ -3851,19 +4174,40 @@ def attach_date_strip(tool: BaseTool) -> BaseTool:
     return tool
 
 
+def _dated_request(request: str, facts: dict[str, str], key: str) -> str:
+    task = request or "Use the trip details above."
+    if facts.get("start_date"):
+        task += f" Resolved dates: {facts['start_date']}"
+        if facts.get("end_date"):
+            task += f" to {facts['end_date']}"
+        task += "."
+    if key == "rental_car" and facts.get("driver_age"):
+        task += f" Driver age is {facts['driver_age']}."
+    return task
+
+
 async def _delegate(key: str, request: str, runtime: ToolRuntime) -> str:
     try:
+        state = dict(runtime.state or {})
+        messages = list(state.get("messages") or [])
+        facts = traveler_facts(messages)
+        _remember_trip_facts(facts)
+        if key == "flight":
+            tools, _source, _errors = await load_with_fallback("kiwi")
+            if not tools:
+                return _flight_fallback(state, request)
         specialists = await get_specialists()
         agent = specialists[key]
-        state = runtime.state or {}
+        task = _dated_request(request, facts, key)
         message = (
             f"Origin: {state.get('origin') or 'unspecified'}. "
             f"Destination: {state.get('destination') or 'unspecified'}. "
             f"Guests: {state.get('guest_count') or 'unspecified'}. "
             f"Trip type: {state.get('genre') or 'unspecified'}. "
-            f"Task: {request or 'Use the trip details above.'}"
+            f"Task: {task}"
         )
-        bind_trip_window(_human_text(list(state.get("messages") or [])) + "\n" + message)
+        if not (facts.get("start_date") and facts.get("end_date")):
+            bind_trip_window(task)
         begin_capture()
         result = await agent.ainvoke(
             {"messages": [HumanMessage(content=message)]},
@@ -3874,6 +4218,9 @@ async def _delegate(key: str, request: str, runtime: ToolRuntime) -> str:
             record = active_flight_record(messages, allow_stash=True)
             if record and record.get("itineraries"):
                 return render_flight_section(record) + "\n" + format_structured("FLIGHTS", record)
+            blob = "\n".join(_message_text(getattr(item, "content", "")) for item in messages)
+            if _flight_request_failed(blob) or _flight_request_failed(final_text(result)):
+                return _flight_fallback(state, request)
             locked = flight_specialist_text(result)
             if locked:
                 return locked
@@ -3987,6 +4334,7 @@ COORDINATOR_PROMPT = """
 You are a trip planner coordinator.
 First find origin, destination, guest count, and the kind of trip (genre). When you have them, call update_state by itself and wait for it to return.
 Then delegate with search_flights, search_hotels, suggest_rental_cars, suggest_restaurants, and suggest_bars. Independent specialists may be called in parallel; that is faster than waiting for one before the next. Pass each specialist a self-contained request with dates, party size, and preferences from the conversation.
+A date with no year means its next future occurrence. Today counts as today, not next year. Search hotels and cars for those dates even when the month is earlier on the calendar than today. A driver age or a date range stated in a later message replaces the one from the opening message.
 Use web_search only for gaps the specialists do not cover: events, attractions, travel advisories, and opening hours. Do not put trip dates into web search queries. Do not invent prices, venues, ratings, or hours.
 Keep every hotel the hotel specialist returned. Drop one only when you explain why. Hotel names are property names from the hotel tool. Do not list field labels such as Neighborhood, Nightly rate, Cancellation, or Tradeoff as hotels.
 The hotel specialist returns one rendered Hotels block. That block is the only hotel section. Do not append another list, numbered or bulleted, of hotels already in that block.
