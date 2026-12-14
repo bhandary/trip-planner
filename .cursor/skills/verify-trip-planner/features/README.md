@@ -42,5 +42,5 @@ Each feature file starts with an H1 and one paragraph. Then exactly four H2 sect
 
 - [Landing summary](./landing-summary.md) is the footer under the Trip planner heading before any message is sent.
 - [Plan a trip](./plan-trip.md) asks for San Jose to Las Vegas, July 10 to July 20, and checks flights, hotels, cars, the 2027 dates, and the assumed driver age.
-- [Follow-up age and dates](./follow-up.md) changes the driver age to 54 and the dates to December 28 through January 3 on the same thread.
+- [Follow-up age and dates](./follow-up.md) changes the driver age to 54 and the dates to December 28 through January 3, and checks that the Flights section links were rebuilt for those dates.
 - [Kiwi 403 fallback](./kiwi-403.md) shows Google Flights and Kayak links when the local stub answers 403, and still returns hotels and cars.

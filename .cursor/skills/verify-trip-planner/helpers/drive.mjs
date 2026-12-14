@@ -31,6 +31,9 @@ const FACTS_FOLLOW =
 const GOOGLE =
   "https://www.google.com/travel/flights?q=Flights%20from%20SJC%20to%20LAS%20on%202027-07-10%20through%202027-07-20";
 const KAYAK = "https://www.kayak.com/flights/SJC-LAS/2027-07-10/2027-07-20";
+const GOOGLE_FOLLOW =
+  "https://www.google.com/travel/flights?q=Flights%20from%20SJC%20to%20LAS%20on%202026-12-28%20through%202027-01-03";
+const KAYAK_FOLLOW = "https://www.kayak.com/flights/SJC-LAS/2026-12-28/2027-01-03";
 const LIVE_FLIGHTS = "Live flight search isn't available right now.";
 const FOOTER =
   "City, dates, and who is going. One request covers flights, hotels, cars, restaurants, and bars.";
@@ -97,7 +100,16 @@ async function waitText(page, text, timeout) {
 
 async function send(page, text) {
   const box = page.getByPlaceholder("City, dates, and who is going");
-  await box.fill(text);
+  await box.waitFor();
+  // fill() sets the DOM value without updating this controlled textarea, so Send stays disabled.
+  await box.evaluate((el, value) => {
+    const setter = Object.getOwnPropertyDescriptor(
+      window.HTMLTextAreaElement.prototype,
+      "value",
+    ).set;
+    setter.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  }, text);
   await page.getByRole("button", { name: "Send" }).click();
   await page
     .getByRole("button", { name: "Cancel" })
@@ -209,13 +221,18 @@ async function main() {
       const lastText = messageText(lastAi);
       requireIncludes(lastText, AGE_54, "last assistant message");
       requireExcludes(lastText, "assumed driver age 30", "last assistant message");
+      requireIncludes(lastText, "Flights:", "rebuilt flights section");
+      requireIncludes(lastText, GOOGLE_FOLLOW, "rebuilt Google Flights link");
+      requireIncludes(lastText, KAYAK_FOLLOW, "rebuilt Kayak link");
+      requireIncludes(`${text}\n${html}`, GOOGLE_FOLLOW, "follow-up page");
+      requireIncludes(`${text}\n${html}`, KAYAK_FOLLOW, "follow-up page");
       const facts = messages.map(messageText).filter((item) => item.startsWith("Resolved trip facts:"));
       if (!facts.includes(FACTS_FOLLOW + " Search flights, hotels, and cars for these dates.")) {
         throw new Error(`facts notes were ${JSON.stringify(facts)}`);
       }
       await writeFile(path.join(flags.out, "state.json"), JSON.stringify(json, null, 2));
       await writeFile(path.join(flags.out, "thread.txt"), page.url() + "\n");
-      await shot(page, path.join(flags.out, "page.png"), AGE_54);
+      await shot(page, path.join(flags.out, "page.png"), KAYAK_FOLLOW);
       await writeFile(path.join(flags.out, "page.txt"), text);
     } else if (flags.feature === "kiwi-403") {
       if (!flags["stub-log"]) throw new Error("missing --stub-log");

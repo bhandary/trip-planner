@@ -59,7 +59,7 @@ Read `features/README.md`, then one feature file. Run one drive at a time agains
 .cursor/skills/verify-trip-planner/helpers/control.py drive kiwi-403
 ```
 
-`kiwi-403` uses the kiwi-403 profile. The others use default. Each command opens the UI in Chrome, does the user actions in that feature file, and exits 0 only when the observables in that file hold. Stable handles: heading `Trip planner`, placeholder `City, dates, and who is going`, button `Send` (becomes `Cancel` while a turn runs). Thread state is `GET /threads/{threadId}/state`. `threadId` is the `threadId` query on the page URL.
+`landing-summary` and `plan-trip` use the default profile. `kiwi-403` and `follow-up` use the kiwi-403 profile, because a later turn rebuilds the Flights links only after the flight source has failed. Each command opens the UI in Chrome, does the user actions in that feature file, and exits 0 only when the observables in that file hold. Stable handles: heading `Trip planner`, placeholder `City, dates, and who is going`, button `Send` (becomes `Cancel` while a turn runs). Thread state is `GET /threads/{threadId}/state`. `threadId` is the `threadId` query on the page URL.
 
 ## Evidence
 
@@ -91,7 +91,7 @@ in `ui/`, with `NEXT_PUBLIC_API_URL` set to that profile's API. The backend is `
 ## Gotchas
 
 - The fake model saves destination `unspecified` for "to Las Vegas". `_infer_destination` only matches `in City`. Origin still matches `from San Jose`. The route in the Kiwi fallback is still SJC to LAS, because that path also reads "to Las Vegas".
-- A follow-up does not call the specialists again when their tool calls are already in the thread. The new plan still quotes the July specialist notes. State dates, the facts note, and the driver-age footer do update.
+- A follow-up does not call the specialists again when their tool calls are already in the thread. The new plan still quotes the July specialist notes, including the original July flight links inside `search_flights`. State dates, the facts note, and the driver-age footer do update. After a flight-source failure, the post-check also appends a `Flights:` section whose Google Flights and Kayak links use the latest dates.
 - Guest count is `1` and genre is `city break` when the traveler does not state them.
 - The MCP client turns the stub's HTTP 403 into `Server returned an error response` and retries it. The stub log still contains `403`, and the traveler sees the Google Flights and Kayak links.
 - Do not drive two turns at once on one backend.

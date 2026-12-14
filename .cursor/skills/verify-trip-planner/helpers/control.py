@@ -492,8 +492,8 @@ def check_profile(profile: str) -> None:
 
 def cmd_drive(profile: str, feature: str) -> None:
     allowed = {
-        "default": {"landing-summary", "plan-trip", "follow-up"},
-        "kiwi-403": {"kiwi-403"},
+        "default": {"landing-summary", "plan-trip"},
+        "kiwi-403": {"kiwi-403", "follow-up"},
     }
     if feature not in allowed.get(profile, set()):
         fail(f"feature {feature} runs on { {f for f, names in allowed.items() if feature in names} }, not {profile}")
@@ -594,7 +594,7 @@ def main() -> None:
     elif args.cmd == "drive":
         profile = args.profile
         if profile is None:
-            profile = "kiwi-403" if args.feature == "kiwi-403" else "default"
+            profile = "kiwi-403" if args.feature in {"kiwi-403", "follow-up"} else "default"
         cmd_drive(profile, args.feature)
     elif args.cmd == "cleanup":
         cmd_cleanup(args.profile)

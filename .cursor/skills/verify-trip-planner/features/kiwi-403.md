@@ -30,5 +30,6 @@ Preconditions:
 ## Gotchas
 
 - The MCP client logs `Server returned an error response` and may retry. The HTTP status is on the stub log, not always in that exception string. A connection refusal is not this proof. The client then resets the socket. The stub swallows that reset so the log stays the 403 lines.
+- The same July links appear twice: inside `search_flights`, and again under a `Flights:` heading the post-check appends. A later turn rebuilds that heading; see the follow-up feature.
 - Hotel and car text is still the offline stand-in. This recipe does not require live hotel or car prices.
 - Do not set `TRIP_PLANNER_KIWI_URL` on the default profile to force this. Launch the kiwi-403 profile instead.
