@@ -11,8 +11,8 @@ const inter = Inter({
 });
 
 export const metadata: Metadata = {
-  title: "Agent Chat",
-  description: "Agent Chat UX by LangChain",
+  title: "Trip planner",
+  description: "Plan a trip. Flights, hotels, cars, restaurants, and bars.",
 };
 
 export default function RootLayout({
