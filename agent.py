@@ -837,13 +837,21 @@ def _system_text(messages: list[BaseMessage]) -> str:
     return "\n".join(chunks).lower()
 
 
-def _human_text(messages: list[BaseMessage]) -> str:
-    chunks = [
-        _message_text(message.content)
-        for message in messages
-        if getattr(message, "type", None) == "human"
-    ]
-    return "\n".join(chunks)
+def _human_text(messages: list[Any]) -> str:
+    """Traveler text from HumanMessage objects and from ``{"role": "user"}`` dicts."""
+    parts: list[str] = []
+    for message in messages:
+        if isinstance(message, dict):
+            role = message.get("role") or message.get("type") or ""
+            if role not in {"human", "user"}:
+                continue
+            content = message.get("content")
+        elif getattr(message, "type", None) == "human" or isinstance(message, HumanMessage):
+            content = getattr(message, "content", None)
+        else:
+            continue
+        parts.append(_message_text(content))
+    return "\n".join(parts)
 
 
 def _tool_names(tools: list[Any]) -> set[str]:
@@ -3527,14 +3535,6 @@ _INVENTED_DRIVER_AGE = re.compile(
     r"\b(?:driver(?:'s)?\s+age|drivers?\s+aged|age)\s*30\s*\+?\.?",
     re.I,
 )
-
-
-def _human_text(messages: list[Any]) -> str:
-    parts: list[str] = []
-    for message in messages:
-        if getattr(message, "type", None) == "human" or isinstance(message, HumanMessage):
-            parts.append(_message_text(message.content))
-    return "\n".join(parts)
 
 
 def enforce_assumed_driver_age(answer: str, messages: list[Any], car_text: str) -> str:

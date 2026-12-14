@@ -919,6 +919,33 @@ def test_stated_driver_age_is_not_replaced_with_the_assumption():
     assert "assumed driver age 30" not in text
 
 
+def test_dict_user_message_states_driver_age_and_trip_dates():
+    """Graph input uses role/user dicts. Those count as the traveler's words."""
+    answer = "Rental car: Peugeot 208. assumed driver age 30 — tell me yours if different"
+    text = agent.enforce_assumed_driver_age(
+        answer,
+        [{"role": "user", "content": "I am 42 years old. Lisbon 12 March 2027 to 15 March 2027."}],
+        "CARS:\n- Peugeot 208 | 36.89 EUR",
+    )
+    assert "Driver age 42 was taken from the request." in text
+    assert "assumed driver age 30" not in text
+
+    agent.clear_capture()
+    agent._open_capture(
+        {
+            "messages": [
+                {
+                    "role": "user",
+                    "content": "Lisbon from 12 March 2027 to 15 March 2027",
+                },
+                {"role": "assistant", "content": "15 March 2028 is not the request."},
+            ]
+        },
+        None,
+    )
+    assert agent.trip_window() == (date(2027, 3, 12), date(2027, 3, 15))
+
+
 def test_hotel_field_labels_are_not_hotel_names():
     table = (
         Path(__file__).parent / "fixtures" / "skiplagged_lisbon_hotels.md"
