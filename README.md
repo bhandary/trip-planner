@@ -14,6 +14,8 @@ Copy `.env.example` to `.env`. Do not commit real keys.
 | Variable | Role |
 | --- | --- |
 | `OPENAI_API_KEY` | Hosted chat model. Required for a real plan. Without it, set `TRIP_PLANNER_FAKE_LLM=1` to run the same graph offline. Do not set that flag on Railway. |
+| `TRIP_PLANNER_TODAY` | Optional `YYYY-MM-DD` clock for a date that omits the year. Unset uses the real date. Do not set this on Railway. |
+| `TRIP_PLANNER_KIWI_URL` | Optional Kiwi MCP URL. Unset uses `https://mcp.kiwi.com`. Do not set this on Railway. |
 | `TAVILY_API_KEY` | Web search for gaps the MCP servers do not cover. |
 | `GOOGLE_MAPS_API_KEY` | Google Maps Grounding Lite for restaurants and bars. `GOOGLE_MAPS_KEY` is an accepted alias. |
 
@@ -56,6 +58,8 @@ make test
 make probe
 ```
 
+To drive the UI on the fake model, follow `.cursor/skills/verify-trip-planner/SKILL.md`.
+
 `make probe` connects to each configured MCP server, lists tools, and attempts one non-booking call.
 
 ## MCP servers
@@ -89,7 +93,7 @@ Two services from this repo. Do not deploy `langgraph up` for this first cut. Th
 - Start command: `sh scripts/start-backend.sh`
 - Bind: `langgraph dev --host 0.0.0.0 --port $PORT` (`PORT` defaults to 2024)
 - Health check: `GET /health`
-- Variables: `OPENAI_API_KEY`, `TAVILY_API_KEY`, `GOOGLE_MAPS_API_KEY`, and `PORT` (Railway sets `PORT`). Also set `CORS_ALLOW_ORIGINS` to the UI origin (below). Optional: `OPENAI_MODEL`, `TRIP_PLANNER_MODEL`, `GOOGLE_MAPS_KEY`, `MCP_TIMEOUT_SECONDS`. Leave `TRIP_PLANNER_FAKE_LLM` unset.
+- Variables: `OPENAI_API_KEY`, `TAVILY_API_KEY`, `GOOGLE_MAPS_API_KEY`, and `PORT` (Railway sets `PORT`). Also set `CORS_ALLOW_ORIGINS` to the UI origin (below). Optional: `OPENAI_MODEL`, `TRIP_PLANNER_MODEL`, `GOOGLE_MAPS_KEY`, `MCP_TIMEOUT_SECONDS`. Leave `TRIP_PLANNER_FAKE_LLM`, `TRIP_PLANNER_TODAY`, and `TRIP_PLANNER_KIWI_URL` unset.
 
 Generate a public domain. The frontend example assumes this service is named `trip-planner`.
 
