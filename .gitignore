@@ -11,3 +11,6 @@ ui/node_modules/
 ui/.next/
 ui/.env
 ui/.env.local
+
+# Local verification evidence. Cleanup keeps this directory; git does not.
+.cursor/skills/verify-trip-planner/evidence/

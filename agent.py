@@ -108,13 +108,23 @@ def google_maps_key() -> str:
     return os.getenv("GOOGLE_MAPS_KEY", "").strip() or os.getenv("GOOGLE_MAPS_API_KEY", "").strip()
 
 
+def kiwi_mcp_url() -> str:
+    """Kiwi endpoint. Empty or unset ``TRIP_PLANNER_KIWI_URL`` keeps ``KIWI_URL``.
+
+    Railway and a normal local run leave the variable unset. Verification sets
+    it to a local stub that answers HTTP 403. That does not change the default.
+    """
+    override = os.getenv("TRIP_PLANNER_KIWI_URL", "").strip()
+    return override or KIWI_URL
+
+
 def mcp_targets() -> dict[str, Any]:
     """Streamable HTTP MCP targets. ``places`` is omitted until a Maps key is set."""
     # OctoTrip rejects the default HTTP client user agent (ua_blocked).
     from fastmcp.client.transports import StreamableHttpTransport
 
     targets: dict[str, Any] = {
-        "kiwi": KIWI_URL,
+        "kiwi": kiwi_mcp_url(),
         "hotels": HOTELS_URL,
         "cars": StreamableHttpTransport(
             CARS_URL,

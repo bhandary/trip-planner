@@ -42,6 +42,7 @@ def _reset_caches(monkeypatch):
     monkeypatch.delenv("TRIP_PLANNER_MODEL", raising=False)
     monkeypatch.delenv("OPENAI_MODEL", raising=False)
     monkeypatch.delenv("TRIP_PLANNER_TODAY", raising=False)
+    monkeypatch.delenv("TRIP_PLANNER_KIWI_URL", raising=False)
     agent.set_planner_today(None)
     clear_mcp_cache()
     yield
@@ -89,6 +90,13 @@ def test_places_omitted_without_key():
     assert "trip-planner" in targets["cars"].headers["User-Agent"]
     assert targets["cars_alt"] == CARS_ALT_URL
     assert google_maps_key() == ""
+
+
+def test_kiwi_url_override_is_opt_in(monkeypatch):
+    monkeypatch.setenv("TRIP_PLANNER_KIWI_URL", "http://127.0.0.1:9/mcp")
+    assert mcp_targets()["kiwi"] == "http://127.0.0.1:9/mcp"
+    monkeypatch.setenv("TRIP_PLANNER_KIWI_URL", "  ")
+    assert mcp_targets()["kiwi"] == KIWI_URL
 
 
 def test_places_uses_google_header(monkeypatch):
