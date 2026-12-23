@@ -45,6 +45,10 @@ import {
   ArtifactTitle,
   useArtifactContext,
 } from "./artifact";
+import {
+  SignOutButton,
+  type SignedInUser,
+} from "@/components/auth/sign-out-button";
 
 function StickyToBottomContent(props: {
   content: ReactNode;
@@ -162,7 +166,7 @@ function ConnectedHost({ apiUrl }: { apiUrl: string }) {
   );
 }
 
-export function Thread() {
+export function Thread({ user }: { user: SignedInUser }) {
   const [artifactContext, setArtifactContext] = useArtifactContext();
   const [artifactOpen, closeArtifact] = useArtifactOpen();
 
@@ -375,7 +379,8 @@ export function Thread() {
                     />
                   )}
                 </div>
-                <div className="absolute top-2 right-4 flex items-center">
+                <div className="absolute top-2 right-4 flex items-center gap-2">
+                  <SignOutButton user={user} />
                   <OpenGitHubRepo />
                 </div>
               </div>
@@ -410,7 +415,7 @@ export function Thread() {
                   <ConnectedHost apiUrl={stream.apiUrl} />
                 </div>
 
-                <div className="flex items-center gap-4">
+                <div className="flex items-center gap-2 sm:gap-4">
                   <div className="flex items-center">
                     <OpenGitHubRepo />
                   </div>
@@ -423,6 +428,7 @@ export function Thread() {
                   >
                     <SquarePen className="size-5" />
                   </TooltipIconButton>
+                  <SignOutButton user={user} />
                 </div>
 
                 <div className="from-background to-background/0 absolute inset-x-0 top-full h-5 bg-gradient-to-b" />

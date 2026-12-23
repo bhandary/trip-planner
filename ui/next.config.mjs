@@ -5,8 +5,9 @@ const nextConfig = {
   // bind hostname only, so that host never hydrates unless it is listed.
   allowedDevOrigins: ["127.0.0.1"],
   env: {
-    NEXT_PUBLIC_API_URL: process.env.NEXT_PUBLIC_API_URL || "http://localhost:2024",
-    NEXT_PUBLIC_ASSISTANT_ID: process.env.NEXT_PUBLIC_ASSISTANT_ID || "trip_planner",
+    NEXT_PUBLIC_API_URL: process.env.NEXT_PUBLIC_API_URL || "/api",
+    NEXT_PUBLIC_ASSISTANT_ID:
+      process.env.NEXT_PUBLIC_ASSISTANT_ID || "trip_planner",
   },
   experimental: {
     serverActions: {

@@ -18,8 +18,15 @@ Copy `.env.example` to `.env`. Do not commit real keys.
 | `TRIP_PLANNER_KIWI_URL` | Optional Kiwi MCP URL. Unset uses `https://mcp.kiwi.com`. Do not set this on Railway. |
 | `TAVILY_API_KEY` | Web search for gaps the MCP servers do not cover. |
 | `GOOGLE_MAPS_API_KEY` | Google Maps Grounding Lite for restaurants and bars. `GOOGLE_MAPS_KEY` is an accepted alias. |
+| `AUTH_SECRET` | Auth.js secret used to encrypt the session cookie. UI service only. |
+| `AUTH_GOOGLE_ID` | Google OAuth client ID. UI service only. |
+| `AUTH_GOOGLE_SECRET` | Google OAuth client secret. UI service only. |
+| `AUTH_URL` | Canonical origin of the UI, for example `http://localhost:3000`. |
+| `AUTH_TRUST_HOST` | Set `true` behind a reverse proxy such as Railway. |
+| `AUTH_ALLOWED_EMAILS` | Optional comma-separated allowlist. Empty allows any verified Google account. A non-empty value that parses to no emails denies everyone. |
+| `LANGGRAPH_API_URL` | Server-only LangGraph proxy target for the UI. Local default `http://localhost:2024`. |
 
-The process can boot and serve `GET /health` without these keys. A live trip plan needs all three.
+The backend can boot and serve `GET /health` without the model and tool keys. A live trip plan needs `OPENAI_API_KEY`, `TAVILY_API_KEY`, and `GOOGLE_MAPS_API_KEY` (or `GOOGLE_MAPS_KEY`).
 
 ```bash
 python3 -m venv .venv
@@ -43,7 +50,7 @@ make backend   # http://127.0.0.1:2024  (health: /health)
 make ui        # http://127.0.0.1:3000
 ```
 
-The UI defaults to `NEXT_PUBLIC_API_URL=http://localhost:2024` and `NEXT_PUBLIC_ASSISTANT_ID=trip_planner`. A message such as "plan 3 days in Lisbon in March" runs the coordinator and streams the reply.
+The UI defaults to `NEXT_PUBLIC_API_URL=/api` and `NEXT_PUBLIC_ASSISTANT_ID=trip_planner`. The browser talks to the same-origin `/api` proxy, which forwards to `LANGGRAPH_API_URL` (local default `http://localhost:2024`). Unauthenticated visits to `/` redirect to `/login`. Local Google sign-in needs `AUTH_SECRET`, `AUTH_GOOGLE_ID`, `AUTH_GOOGLE_SECRET`, and `AUTH_URL` in `ui/.env`. A message such as "plan 3 days in Lisbon in March" runs the coordinator and streams the reply.
 
 The CLI still works:
 
@@ -109,16 +116,35 @@ Every MCP server in this project is remote streamable HTTP. The backend image do
 - Start command: `node server.js` (the image CMD). Locally, after `pnpm build`, `pnpm start` is `next start -H 0.0.0.0 -p $PORT`.
 - Bind: `0.0.0.0` and `$PORT` (`PORT` defaults to 3000)
 - Health check: `GET /health`
-- Backend URL: `NEXT_PUBLIC_API_URL`. The UI reads that name (see `ui/next.config.mjs` and `ui/src/providers/Stream.tsx`). If it is unset at build time, the default is `http://localhost:2024`.
+- Backend URL: `LANGGRAPH_API_URL` is the server-only proxy target. The browser uses `NEXT_PUBLIC_API_URL=/api` so requests stay on the Next.js origin and pass the session gate.
 
 `NEXT_PUBLIC_*` is inlined by `next build`. Set it on the UI service before the Docker build, then redeploy when it changes. A new value in the running container does nothing until the next build.
 
 ```
-NEXT_PUBLIC_API_URL=https://${{trip-planner.RAILWAY_PUBLIC_DOMAIN}}
+NEXT_PUBLIC_API_URL=/api
 NEXT_PUBLIC_ASSISTANT_ID=trip_planner
 ```
 
-Copy `ui/.env.example` to `ui/.env` for local `pnpm dev`. Do not put API keys in it.
+Runtime variables on the UI service:
+
+```
+LANGGRAPH_API_URL=https://${{trip-planner.RAILWAY_PUBLIC_DOMAIN}}
+AUTH_SECRET=<long random string>
+AUTH_GOOGLE_ID=<google oauth client id>
+AUTH_GOOGLE_SECRET=<google oauth client secret>
+AUTH_URL=https://<ui-host>
+AUTH_TRUST_HOST=true
+```
+
+Optional: `AUTH_ALLOWED_EMAILS` as a comma-separated allowlist. Leave it unset to allow any verified Google account.
+
+In the Google Cloud OAuth client, add this authorized redirect URI:
+
+```
+https://<ui-host>/api/auth/callback/google
+```
+
+Copy `ui/.env.example` to `ui/.env` for local `pnpm dev`. Do not put real secrets in git.
 
 ### Production upgrade
 

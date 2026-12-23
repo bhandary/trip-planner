@@ -1,23 +1,24 @@
-"use client";
+import { redirect } from "next/navigation";
 
-import { Thread } from "@/components/thread";
-import { StreamProvider } from "@/providers/Stream";
-import { ThreadProvider } from "@/providers/Thread";
-import { ArtifactProvider } from "@/components/thread/artifact";
-import { Toaster } from "@/components/ui/sonner";
-import React from "react";
+import { auth } from "@/auth";
+import { ChatApp } from "./chat-app";
+import { missingAuthEnv } from "@/lib/auth-config";
 
-export default function DemoPage(): React.ReactNode {
+export const dynamic = "force-dynamic";
+
+export default async function DemoPage() {
+  if (missingAuthEnv().length > 0) redirect("/login");
+
+  const session = await auth();
+  if (!session?.user) redirect("/login");
+
   return (
-    <React.Suspense fallback={<div>Loading (layout)...</div>}>
-      <Toaster />
-      <ThreadProvider>
-        <StreamProvider>
-          <ArtifactProvider>
-            <Thread />
-          </ArtifactProvider>
-        </StreamProvider>
-      </ThreadProvider>
-    </React.Suspense>
+    <ChatApp
+      user={{
+        name: session.user.name,
+        email: session.user.email,
+        image: session.user.image,
+      }}
+    />
   );
 }

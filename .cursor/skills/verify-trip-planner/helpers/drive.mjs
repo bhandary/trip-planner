@@ -160,6 +160,10 @@ async function main() {
   page.on("pageerror", (err) => consoleLog.push(`pageerror: ${err.message}`));
   try {
     await page.goto(flags.ui, { waitUntil: "domcontentloaded", timeout: 60000 });
+    const testUser = page.getByRole("button", { name: "Continue as test user" });
+    if (await testUser.count()) {
+      await testUser.click();
+    }
     await page.getByRole("heading", { name: "Trip planner" }).waitFor({ timeout: 60000 });
     const failed = page.getByText("Failed to connect to LangGraph server");
     if (await failed.count()) {
