@@ -1180,7 +1180,12 @@ class FakeTripModel(BaseChatModel):
                     "genre": "city break",
                 }
             else:
-                args = {"request": user or f"Plan the trip to {destination}."}
+                args = _fake_specialist_args(
+                    name,
+                    user or f"Plan the trip to {destination}.",
+                    destination,
+                    _infer_guests(user),
+                )
             return AIMessage(
                 content="",
                 tool_calls=[{"name": name, "args": args, "id": f"call_{name}", "type": "tool_call"}],
@@ -4424,6 +4429,73 @@ def attach_date_strip(tool: BaseTool) -> BaseTool:
     return tool
 
 
+def _field_present(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, str) and not value.strip():
+        return False
+    return True
+
+
+def _task_from_fields(request: str = "", **fields: Any) -> str:
+    """Turn flat tool kwargs, or a legacy request string, into one specialist task."""
+    bits: list[str] = []
+    if _field_present(request):
+        bits.append(str(request).strip())
+    for key, value in fields.items():
+        if not _field_present(value):
+            continue
+        bits.append(f"{key.replace('_', ' ')}: {value}")
+    return ". ".join(bits) if bits else "Use the trip details above."
+
+
+def _fake_specialist_args(
+    name: str, request: str, destination: str, guests: str
+) -> dict[str, Any]:
+    """Offline coordinator calls use the same flat fields a hosted model sends."""
+    if name == "search_flights":
+        return {
+            "origin": "",
+            "destination": destination,
+            "dates": "",
+            "return_date": "",
+            "request": request,
+        }
+    if name == "search_hotels":
+        return {
+            "destination": destination,
+            "dates": "",
+            "guests": guests,
+            "rooms": "1",
+            "preferences": "",
+            "request": request,
+        }
+    if name == "suggest_rental_cars":
+        return {
+            "pickup_location": destination,
+            "dates": "",
+            "driver_age": "",
+            "request": request,
+        }
+    if name == "suggest_restaurants":
+        return {
+            "location": destination,
+            "meal": "all-day",
+            "date": "",
+            "party_size": guests,
+            "dietary_needs": "",
+            "request": request,
+        }
+    if name == "suggest_bars":
+        return {
+            "neighborhood": destination,
+            "night": "",
+            "venue_type": "bar",
+            "request": request,
+        }
+    return {"request": request}
+
+
 def _dated_request(request: str, facts: dict[str, str], key: str) -> str:
     task = request or "Use the trip details above."
     if facts.get("start_date"):
@@ -4514,33 +4586,118 @@ async def _delegate(key: str, request: str, runtime: ToolRuntime) -> str:
 
 
 @tool
-async def search_flights(request: str, runtime: ToolRuntime) -> str:
-    """Ask the flight specialist for economy options. Pass origin, destination, and dates. Include a return date when the trip has one. The result is one rendered Flights block; do not restate an itinerary already in it."""
-    return await _delegate("flight", request, runtime)
+async def search_flights(
+    runtime: ToolRuntime,
+    origin: str = "",
+    destination: str = "",
+    dates: str = "",
+    return_date: str = "",
+    request: str = "",
+) -> str:
+    """Ask the flight specialist for economy options. Pass origin, destination, and dates. Include return_date when the trip has one. The result is one rendered Flights block; do not restate an itinerary already in it."""
+    return await _delegate(
+        "flight",
+        _task_from_fields(
+            request,
+            origin=origin,
+            destination=destination,
+            dates=dates,
+            return_date=return_date,
+        ),
+        runtime,
+    )
 
 
 @tool
-async def search_hotels(request: str, runtime: ToolRuntime) -> str:
-    """Ask the hotel specialist for lodging. Pass destination, dates, guests, rooms, and preferences in request. The result is one rendered Hotels block; do not add a second list of those hotels."""
-    return await _delegate("hotel", request, runtime)
+async def search_hotels(
+    runtime: ToolRuntime,
+    destination: str = "",
+    dates: str = "",
+    guests: str = "",
+    rooms: str = "",
+    preferences: str = "",
+    request: str = "",
+) -> str:
+    """Ask the hotel specialist for lodging. Pass destination, dates, guests, rooms, and preferences. The result is one rendered Hotels block; do not add a second list of those hotels."""
+    return await _delegate(
+        "hotel",
+        _task_from_fields(
+            request,
+            destination=destination,
+            dates=dates,
+            guests=guests,
+            rooms=rooms,
+            preferences=preferences,
+        ),
+        runtime,
+    )
 
 
 @tool
-async def suggest_rental_cars(request: str, runtime: ToolRuntime) -> str:
-    """Ask the rental car specialist. Pass pickup location, dates, and driver constraints in request."""
-    return await _delegate("rental_car", request, runtime)
+async def suggest_rental_cars(
+    runtime: ToolRuntime,
+    pickup_location: str = "",
+    dates: str = "",
+    driver_age: str = "",
+    request: str = "",
+) -> str:
+    """Ask the rental car specialist. Pass pickup_location, dates, and driver_age."""
+    return await _delegate(
+        "rental_car",
+        _task_from_fields(
+            request,
+            pickup_location=pickup_location,
+            dates=dates,
+            driver_age=driver_age,
+        ),
+        runtime,
+    )
 
 
 @tool
-async def suggest_restaurants(request: str, runtime: ToolRuntime) -> str:
-    """Ask the restaurant specialist. Pass location, meal, date, party size, and dietary needs in request."""
-    return await _delegate("restaurant", request, runtime)
+async def suggest_restaurants(
+    runtime: ToolRuntime,
+    location: str = "",
+    meal: str = "",
+    date: str = "",
+    party_size: int = 1,
+    dietary_needs: str = "",
+    request: str = "",
+) -> str:
+    """Ask the restaurant specialist. Pass location, meal, date, party_size, and dietary_needs."""
+    return await _delegate(
+        "restaurant",
+        _task_from_fields(
+            request,
+            location=location,
+            meal=meal,
+            date=date,
+            party_size=party_size,
+            dietary_needs=dietary_needs,
+        ),
+        runtime,
+    )
 
 
 @tool
-async def suggest_bars(request: str, runtime: ToolRuntime) -> str:
-    """Ask the bar specialist. Pass neighborhood, night, and the kind of venue in request."""
-    return await _delegate("bar", request, runtime)
+async def suggest_bars(
+    runtime: ToolRuntime,
+    neighborhood: str = "",
+    night: str = "",
+    venue_type: str = "",
+    request: str = "",
+) -> str:
+    """Ask the bar specialist. Pass neighborhood, night, and venue_type."""
+    return await _delegate(
+        "bar",
+        _task_from_fields(
+            request,
+            neighborhood=neighborhood,
+            night=night,
+            venue_type=venue_type,
+        ),
+        runtime,
+    )
 
 
 @tool
@@ -4583,7 +4740,7 @@ COORDINATOR_TOOLS = [
 COORDINATOR_PROMPT = """
 You are a trip planner coordinator.
 First find origin, destination, guest count, and the kind of trip (genre). When you have them, call update_state by itself and wait for it to return.
-Then delegate with search_flights, search_hotels, suggest_rental_cars, suggest_restaurants, and suggest_bars. Independent specialists may be called in parallel; that is faster than waiting for one before the next. Pass each specialist a self-contained request with dates, party size, and preferences from the conversation.
+Then delegate with search_flights, search_hotels, suggest_rental_cars, suggest_restaurants, and suggest_bars. Independent specialists may be called in parallel; that is faster than waiting for one before the next. Pass each specialist the named fields on that tool, with dates, party size, and preferences from the conversation.
 A date with no year means its next future occurrence. Today counts as today, not next year. Search hotels and cars for those dates even when the month is earlier on the calendar than today. A driver age or a date range stated in a later message replaces the one from the opening message.
 Use web_search only for gaps the specialists do not cover: events, attractions, travel advisories, and opening hours. Do not put trip dates into web search queries. Do not invent prices, venues, ratings, or hours.
 Keep every hotel the hotel specialist returned. Drop one only when you explain why. Hotel names are property names from the hotel tool. Do not list field labels such as Neighborhood, Nightly rate, Cancellation, or Tradeoff as hotels.
