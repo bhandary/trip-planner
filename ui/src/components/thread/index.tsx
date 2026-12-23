@@ -30,7 +30,6 @@ import { toast } from "sonner";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { Label } from "../ui/label";
 import { Switch } from "../ui/switch";
-import { GitHubSVG } from "../icons/github";
 import {
   Tooltip,
   TooltipContent,
@@ -88,30 +87,6 @@ function ScrollToBottom(props: { className?: string }) {
       <ArrowDown className="h-4 w-4" />
       <span>Scroll to bottom</span>
     </Button>
-  );
-}
-
-function OpenGitHubRepo() {
-  return (
-    <TooltipProvider>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <a
-            href="https://github.com/langchain-ai/agent-chat-ui"
-            target="_blank"
-            className="flex items-center justify-center"
-          >
-            <GitHubSVG
-              width="24"
-              height="24"
-            />
-          </a>
-        </TooltipTrigger>
-        <TooltipContent side="left">
-          <p>Open GitHub repo</p>
-        </TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
   );
 }
 
@@ -320,7 +295,7 @@ export function Thread({ user }: { user: SignedInUser }) {
       <div className="flex min-h-0 w-full flex-1 overflow-hidden">
         <div className="relative hidden lg:flex">
           <motion.div
-            className="absolute z-20 h-full overflow-hidden border-r bg-white"
+            className="absolute z-20 h-full overflow-hidden border-r bg-background"
             style={{ width: 300 }}
             animate={
               isLargeScreen
@@ -381,7 +356,6 @@ export function Thread({ user }: { user: SignedInUser }) {
                 </div>
                 <div className="absolute top-2 right-4 flex items-center gap-2">
                   <SignOutButton user={user} />
-                  <OpenGitHubRepo />
                 </div>
               </div>
             )}
@@ -416,9 +390,6 @@ export function Thread({ user }: { user: SignedInUser }) {
                 </div>
 
                 <div className="flex items-center gap-2 sm:gap-4">
-                  <div className="flex items-center">
-                    <OpenGitHubRepo />
-                  </div>
                   <TooltipIconButton
                     size="lg"
                     className="p-4"
@@ -479,7 +450,7 @@ export function Thread({ user }: { user: SignedInUser }) {
                   </>
                 }
                 footer={
-                  <div className="sticky bottom-0 flex flex-col items-center gap-8 bg-white">
+                  <div className="sticky bottom-0 flex flex-col items-center gap-8 bg-background">
                     {!chatStarted && (
                       <div className="flex w-full max-w-3xl flex-col items-center gap-4">
                         <div className="text-center">
@@ -497,7 +468,7 @@ export function Thread({ user }: { user: SignedInUser }) {
                               key={prompt}
                               type="button"
                               variant="outline"
-                              className="h-auto px-3 py-2 text-left whitespace-normal"
+                              className="h-auto bg-white px-3 py-2 text-left whitespace-normal"
                               disabled={isLoading}
                               onClick={() => sendMessage(prompt)}
                             >
@@ -512,7 +483,7 @@ export function Thread({ user }: { user: SignedInUser }) {
                           height={800}
                           sizes="(min-width: 48rem) 48rem, 100vw"
                           priority
-                          className="mx-auto h-auto max-h-52 w-full max-w-3xl object-cover object-top"
+                          className="mx-auto h-auto w-full max-w-3xl object-contain"
                         />
                       </div>
                     )}
@@ -554,7 +525,7 @@ export function Thread({ user }: { user: SignedInUser }) {
                             }
                           }}
                           placeholder="City, dates, and who is going"
-                          className="field-sizing-content resize-none border-none bg-transparent p-3.5 pb-0 shadow-none ring-0 outline-none focus:ring-0 focus:outline-none"
+                          className="field-sizing-content resize-none border-none bg-transparent p-3.5 pb-0 shadow-none ring-0 outline-none placeholder:text-muted-foreground focus:ring-0 focus:outline-none"
                         />
 
                         <div className="flex items-center gap-6 p-2 pt-4">
