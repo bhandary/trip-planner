@@ -249,7 +249,7 @@ def _facts_note(facts: dict[str, str]) -> str:
         bits.append(f"driver age {facts['driver_age']}")
     return (
         f"{_FACTS_PREFIX} " + "; ".join(bits) + ". "
-        "Search flights, hotels, and cars for these dates."
+        "Search flights, hotels, cars, restaurants, and bars for these dates."
     )
 
 

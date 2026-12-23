@@ -244,7 +244,7 @@ async function main() {
       requireIncludes(`${text}\n${html}`, GOOGLE_FOLLOW, "follow-up page");
       requireIncludes(`${text}\n${html}`, KAYAK_FOLLOW, "follow-up page");
       const facts = messages.map(messageText).filter((item) => item.startsWith("Resolved trip facts:"));
-      if (!facts.includes(FACTS_FOLLOW + " Search flights, hotels, and cars for these dates.")) {
+      if (!facts.includes(FACTS_FOLLOW + " Search flights, hotels, cars, restaurants, and bars for these dates.")) {
         throw new Error(`facts notes were ${JSON.stringify(facts)}`);
       }
       await writeFile(path.join(flags.out, "state.json"), JSON.stringify(json, null, 2));
