@@ -1,4 +1,4 @@
-import { redirect } from "next/navigation";
+import { redirect, unstable_rethrow } from "next/navigation";
 
 import { auth } from "@/auth";
 import { LoginScreen } from "@/components/auth/login-screen";
@@ -12,9 +12,14 @@ export default async function LoginPage({
   searchParams: Promise<{ error?: string | string[] }>;
 }) {
   const missingEnv = missingAuthEnv();
-  if (missingEnv.length === 0) {
-    const session = await auth();
-    if (session?.user) redirect("/");
+  const e2eEnabled = isE2ETestAuthEnabled();
+  if (missingEnv.length === 0 || e2eEnabled) {
+    try {
+      const session = await auth();
+      if (session?.user) redirect("/");
+    } catch (error) {
+      unstable_rethrow(error);
+    }
   }
 
   const params = await searchParams;
@@ -23,7 +28,7 @@ export default async function LoginPage({
   return (
     <LoginScreen
       missingEnv={missingEnv}
-      e2eEnabled={isE2ETestAuthEnabled()}
+      e2eEnabled={e2eEnabled}
       error={error}
     />
   );

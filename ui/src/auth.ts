@@ -5,12 +5,11 @@ import Google from "next-auth/providers/google";
 import {
   isE2ETestAuthEnabled,
   isGoogleSignInAllowed,
+  readTrustHost,
   safeCallbackUrl,
 } from "@/lib/auth-config";
 
-const trustHost = ["1", "true"].includes(
-  (process.env.AUTH_TRUST_HOST ?? "").trim().toLowerCase(),
-);
+const trustHost = readTrustHost();
 
 const providers = [
   Google({
@@ -48,12 +47,7 @@ const providers = [
 ];
 
 export const { handlers, auth, signIn, signOut } = NextAuth({
-  // Boot without AUTH_SECRET so /login can name the missing variable.
-  // Sign-in stays disabled until AUTH_SECRET and the Google client are set.
-  secret:
-    process.env.AUTH_SECRET?.trim() ||
-    "trip-planner-unconfigured-placeholder-secret",
-  trustHost,
+  ...(trustHost === undefined ? {} : { trustHost }),
   session: { strategy: "jwt" },
   pages: { signIn: "/login", error: "/login" },
   providers,

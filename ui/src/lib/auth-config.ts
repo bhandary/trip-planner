@@ -34,16 +34,34 @@ export function isGoogleSignInAllowed(
   return true;
 }
 
+export function isPlaceholderAuthValue(value?: string | null): boolean {
+  const trimmed = value?.trim() ?? "";
+  if (!trimmed) return true;
+  if (/^replace-with-/i.test(trimmed)) return true;
+  if (/^<[^>]+>$/.test(trimmed)) return true;
+  return false;
+}
+
 export function missingAuthEnv(
   env: Record<string, string | undefined> = process.env,
 ): string[] {
-  return AUTH_REQUIRED_ENV.filter((name) => !env[name]?.trim());
+  return AUTH_REQUIRED_ENV.filter((name) => isPlaceholderAuthValue(env[name]));
 }
 
 export function isE2ETestAuthEnabled(
   env: Record<string, string | undefined> = process.env,
 ): boolean {
   return env.NODE_ENV !== "production" && env.E2E_TEST_AUTH === "1";
+}
+
+export function readTrustHost(
+  env: Record<string, string | undefined> = process.env,
+): boolean | undefined {
+  const raw = env.AUTH_TRUST_HOST?.trim().toLowerCase();
+  if (raw === "1" || raw === "true") return true;
+  if (raw === "0" || raw === "false") return false;
+  if (!isPlaceholderAuthValue(env.AUTH_URL)) return true;
+  return undefined;
 }
 
 export function safeCallbackUrl(url: string, baseUrl: string): string {

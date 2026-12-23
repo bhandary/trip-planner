@@ -2,9 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { initApiPassthrough } from "langgraph-nextjs-api-passthrough";
 
 import { auth } from "@/auth";
-
-// This file acts as a proxy for requests to the LangGraph server.
-// LANGGRAPH_API_URL stays server-only; the browser talks to same-origin /api.
+import { isE2ETestAuthEnabled, missingAuthEnv } from "@/lib/auth-config";
 
 export const runtime = "nodejs";
 
@@ -40,8 +38,15 @@ function backendUnconfigured() {
 }
 
 async function isAuthenticated() {
-  const session = await auth();
-  return Boolean(session?.user);
+  if (missingAuthEnv().length > 0 && !isE2ETestAuthEnabled()) {
+    return false;
+  }
+  try {
+    const session = await auth();
+    return Boolean(session?.user);
+  } catch {
+    return false;
+  }
 }
 
 async function gated(

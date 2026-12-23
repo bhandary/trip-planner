@@ -4,8 +4,10 @@ import test from "node:test";
 import {
   isE2ETestAuthEnabled,
   isGoogleSignInAllowed,
+  isPlaceholderAuthValue,
   missingAuthEnv,
   parseAllowedEmails,
+  readTrustHost,
   safeCallbackUrl,
 } from "./auth-config.ts";
 
@@ -120,6 +122,36 @@ test("missingAuthEnv names unset required variables only", () => {
       AUTH_URL: "http://localhost:3000",
     }),
     [],
+  );
+});
+
+test("missingAuthEnv rejects .env.example placeholder strings", () => {
+  assert.equal(
+    isPlaceholderAuthValue("replace-with-a-long-random-string"),
+    true,
+  );
+  assert.equal(isPlaceholderAuthValue("replace-with-google-client-id"), true);
+  assert.equal(isPlaceholderAuthValue("<google oauth client id>"), true);
+  assert.equal(isPlaceholderAuthValue("real-secret-value"), false);
+  assert.deepEqual(
+    missingAuthEnv({
+      AUTH_SECRET: "replace-with-a-long-random-string",
+      AUTH_GOOGLE_ID: "<google oauth client id>",
+      AUTH_GOOGLE_SECRET: "replace-with-google-client-secret",
+      AUTH_URL: "http://localhost:3000",
+    }),
+    ["AUTH_SECRET", "AUTH_GOOGLE_ID", "AUTH_GOOGLE_SECRET"],
+  );
+});
+
+test("readTrustHost stays unset unless configured or AUTH_URL is set", () => {
+  assert.equal(readTrustHost({}), undefined);
+  assert.equal(readTrustHost({ AUTH_TRUST_HOST: "true" }), true);
+  assert.equal(readTrustHost({ AUTH_TRUST_HOST: "false" }), false);
+  assert.equal(readTrustHost({ AUTH_URL: "http://localhost:3000" }), true);
+  assert.equal(
+    readTrustHost({ AUTH_URL: "replace-with-ui-origin" }),
+    undefined,
   );
 });
 

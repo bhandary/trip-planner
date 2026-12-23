@@ -86,6 +86,7 @@ export function LoginScreen({
 
         {errorMessage ? (
           <p
+            role="alert"
             className="mt-5 text-sm leading-6 text-stone-700"
             data-testid="login-error"
           >
