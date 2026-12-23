@@ -86,7 +86,7 @@ Cleanup signals the process groups launch started (UI, backend, stub). It does n
 env -u CURSOR_AGENT pnpm exec next dev --hostname 127.0.0.1 --port <ui-port>
 ```
 
-in `ui/`, with `NEXT_PUBLIC_API_URL` set to that profile's API. The backend is `sh scripts/start-backend.sh` with `PORT` set.
+in `ui/`, with `NEXT_PUBLIC_API_URL=/api`, `LANGGRAPH_API_URL` set to that profile's API, and `E2E_TEST_AUTH=1` so the drive can sign in as the local test user. The backend is `sh scripts/start-backend.sh` with `PORT` set.
 
 ## Gotchas
 

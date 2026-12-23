@@ -10,7 +10,7 @@ Before a trip is requested, the composer footer names the product and the summar
 
 ## How to get to it (user POV)
 
-- Open the verification UI with no `threadId` query.
+- Open the verification UI with no `threadId` query. If `/login` is shown, continue as the local test user.
 
 ## Driving it with control
 

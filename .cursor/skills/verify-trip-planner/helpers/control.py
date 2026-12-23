@@ -329,8 +329,13 @@ def cmd_launch(profile: str) -> None:
     ui_env = base_env()
     ui_env.pop("OPENAI_API_KEY", None)
     ui_env["PORT"] = str(spec["ui_port"])
-    ui_env["NEXT_PUBLIC_API_URL"] = f"http://127.0.0.1:{spec['backend_port']}"
+    ui_env["NEXT_PUBLIC_API_URL"] = "/api"
     ui_env["NEXT_PUBLIC_ASSISTANT_ID"] = "trip_planner"
+    ui_env["LANGGRAPH_API_URL"] = f"http://127.0.0.1:{spec['backend_port']}"
+    ui_env["AUTH_SECRET"] = "verify-placeholder-auth-secret-not-for-production"
+    ui_env["AUTH_URL"] = f"http://127.0.0.1:{spec['ui_port']}"
+    ui_env["AUTH_TRUST_HOST"] = "true"
+    ui_env["E2E_TEST_AUTH"] = "1"
     ui = spawn(
         [
             "pnpm",
