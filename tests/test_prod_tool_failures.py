@@ -286,8 +286,9 @@ def test_tavily_result_titles_are_venues():
 async def test_places_search_maps_query_to_text_query():
     seen = {}
 
-    async def search_places(**kwargs):
-        seen.update(kwargs)
+    async def search_places(text_query: str = "", query: str = ""):
+        seen["text_query"] = text_query
+        seen["query"] = query
         return {"places": [], "summary": ""}
 
     tool = StructuredTool.from_function(
@@ -296,7 +297,7 @@ async def test_places_search_maps_query_to_text_query():
     wrapped = agent.attach_date_strip(tool)
     await wrapped.ainvoke({"query": "restaurants in Las Vegas on 2027-06-15"})
     assert seen.get("text_query") == "restaurants in Las Vegas"
-    assert "query" not in seen
+    assert not seen.get("query")
     assert "2027-06-15" not in str(seen)
 
 

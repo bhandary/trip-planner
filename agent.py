@@ -380,6 +380,10 @@ async def list_server_tools(server_name: str) -> list[BaseTool]:
     from langchain.mcp import MCPAdapter
 
     target = targets[server_name]
+    if server_name == "cars":
+        from fastmcp import Client
+
+        target = Client(target, mode="legacy")
 
     async def _list() -> list[BaseTool]:
         async with MCPAdapter(target) as adapter:
@@ -443,6 +447,8 @@ def result_is_empty(value: Any) -> bool:
             return True
         if re.search(r"\bno[_\s-]?results\b", text, re.I):
             return True
+        if re.search(r"\b(?:location_not_found|invalid_date)\b", text, re.I):
+            return True
         try:
             return result_is_empty(json.loads(text))
         except json.JSONDecodeError:
@@ -453,7 +459,7 @@ def result_is_empty(value: Any) -> bool:
         if value.get("no_results") is True:
             return True
         status = str(value.get("status") or value.get("error") or "").lower()
-        if status in {"no_results", "empty", "not_found"}:
+        if status in {"no_results", "empty", "not_found", "location_not_found", "invalid_date"}:
             return True
         for key in ("results", "offers", "cars", "vehicles", "itineraries", "data"):
             if key in value and value[key] in (None, [], {}):
@@ -524,7 +530,8 @@ def airport_args_for(args: dict[str, Any]) -> dict[str, Any] | None:
         if re.search(r"\bairport\b", value, re.I):
             return None
         updated = dict(args)
-        airport = value.strip().rstrip(".") + " Airport"
+        key_name = re.sub(r"\s+airport$", "", value.lower()).strip(" .,")
+        airport = _AIRPORT_CODES.get(key_name) or (value.strip().rstrip(".") + " Airport")
         updated[key] = airport
         for drop_key in ("dropoff_location", "dropoff", "dropOffLocation", "dropoff_location"):
             current = updated.get(drop_key)
@@ -532,6 +539,28 @@ def airport_args_for(args: dict[str, Any]) -> dict[str, Any] | None:
                 updated[drop_key] = airport
         return updated
     return None
+
+
+def complete_car_search_args(args: dict[str, Any]) -> dict[str, Any]:
+    """Fill OctoTrip fields from coordinator names and split a date range."""
+    prepared = dict(args or {})
+    if not str(prepared.get("location") or "").strip():
+        for key in ("pickup_location", "pickup", "pickUpLocation", "city"):
+            value = prepared.get(key)
+            if isinstance(value, str) and value.strip():
+                prepared["location"] = value.strip()
+                break
+    if prepared.get("age") in (None, "") and prepared.get("driver_age") not in (None, ""):
+        prepared["age"] = prepared["driver_age"]
+    pickup = str(prepared.get("pickup_date") or "")
+    dropoff = str(prepared.get("dropoff_date") or "")
+    window = str(prepared.get("dates") or "") or pickup
+    start, end = requested_trip_dates(window.replace("_to_", " to "))
+    if start and (not pickup or "_to_" in pickup or " to " in pickup.lower()):
+        prepared["pickup_date"] = start.isoformat()
+    if end and not dropoff:
+        prepared["dropoff_date"] = end.isoformat()
+    return prepared
 
 
 _UPFRONT_COUNTRY_CODES = {
@@ -763,8 +792,15 @@ def attach_call_fallback(tool: BaseTool, alt_server: str) -> BaseTool:
         return tool
 
     async def wrapped(**kwargs: Any) -> Any:
+        if tool.name == "search" and alt_server == "cars_alt":
+            kwargs = complete_car_search_args(kwargs)
+            accepted = _accepted_args(tool, kwargs)
+            if accepted:
+                kwargs = {**kwargs, **accepted}
+
         async def primary_call(args: dict[str, Any]) -> Any:
-            result = await call_with_retry(lambda: original(**args))
+            call_args = _accepted_args(tool, args) or args
+            result = await call_with_retry(lambda: original(**call_args))
             if (
                 result_is_empty(result)
                 and tool.name == "search"
@@ -798,8 +834,6 @@ def attach_call_fallback(tool: BaseTool, alt_server: str) -> BaseTool:
                 raise exc
 
             fallback_args = kwargs
-            if tool.name == "search" and alt_server == "cars_alt" and isinstance(exc, EmptySource):
-                fallback_args = airport_args_for(kwargs) or kwargs
             result = await invoke_with_fallback(
                 tool.name, already_failed, alt_tools, fallback_args
             )
@@ -810,6 +844,8 @@ def attach_call_fallback(tool: BaseTool, alt_server: str) -> BaseTool:
             note = driver_age_note(stated)
             # Parse the supplier payload here, before any specialist prose exists.
             sealed = seal_car_tool_result(result, kwargs)
+            if not car_record_from_payload(result, kwargs):
+                sealed = (sealed.rstrip() + "\n\n" + car_fallback_message(kwargs)).strip()
             return _tool_result(tool, f"{sealed}\n{note}")
         if isinstance(result, tuple):
             return result
@@ -1488,6 +1524,12 @@ def _place_name(obj: dict[str, Any]) -> str | None:
     titled = _attribution_title(obj)
     if titled:
         return titled
+    if (
+        isinstance(obj.get("title"), str)
+        and obj.get("url")
+        and any(key in obj for key in ("content", "snippet", "raw_content"))
+    ):
+        return _clean_place_title(obj["title"].strip())
     if not any(key in obj for key in _PLACE_HINTS):
         return None
     display = obj.get("displayName") or obj.get("display_name")
@@ -2683,6 +2725,46 @@ def flight_search_links(
     elif start_part:
         kayak_path += f"/{start_part}"
     return google, f"https://www.kayak.com/flights/{kayak_path}"
+
+
+def car_search_links(
+    location: str,
+    start: date | None,
+    end: date | None,
+) -> tuple[str, str]:
+    """Google and Kayak rental-car search URLs for a pickup place and dates."""
+    place = (location or "destination").strip() or "destination"
+    code = airport_code(place)
+    kayak_place = quote((code or place).replace(" ", "-"), safe="-")
+    google = "https://www.google.com/search?q=" + quote(f"rental cars {place}", safe="")
+    kayak = f"https://www.kayak.com/cars/{kayak_place}"
+    if start:
+        kayak += f"/{start.isoformat()}"
+    if end:
+        kayak += f"/{end.isoformat()}"
+    return google, kayak
+
+
+def car_fallback_message(args: dict[str, Any] | None = None, state: dict[str, Any] | None = None) -> str:
+    args = args or {}
+    state = state or {}
+    location = (
+        _first_arg(args, ("location", "pickup_location", "pickup", "city"))
+        or str(state.get("destination") or "")
+        or "destination"
+    )
+    start = _parse_date(_first_arg(args, ("pickup_date", "from", "start_date")))
+    end = _parse_date(_first_arg(args, ("dropoff_date", "to", "end_date")))
+    if start is None and state.get("start_date"):
+        start = _parse_date(state.get("start_date"))
+    if end is None and state.get("end_date"):
+        end = _parse_date(state.get("end_date"))
+    google, kayak = car_search_links(location, start, end)
+    return (
+        "Live rental car search isn't available right now.\n"
+        f"Google: {google}\n"
+        f"Kayak: {kayak}"
+    )
 
 
 def flight_fallback_message(
@@ -4422,7 +4504,14 @@ def attach_date_strip(tool: BaseTool) -> BaseTool:
             key: strip_trip_dates(value) if isinstance(value, str) else value
             for key, value in kwargs.items()
         }
-        return await original(**cleaned)
+        if tool.name == "search_places":
+            query = cleaned.pop("query", None)
+            if not cleaned.get("text_query") and isinstance(query, str) and query.strip():
+                cleaned["text_query"] = query
+        try:
+            return await original(**cleaned)
+        except Exception as exc:
+            return f"Places search failed: {exc}"
 
     tool.coroutine = wrapped
     setattr(tool, "_trip_dates_stripped", True)
@@ -4560,7 +4649,10 @@ async def _delegate(key: str, request: str, runtime: ToolRuntime) -> str:
                     + "\n"
                     + format_structured("CARS", record)
                 )
-            return (final_text(result).rstrip() + "\n" + note).strip()
+            text = (final_text(result).rstrip() + "\n" + note).strip()
+            if "kayak.com/cars" not in text.lower():
+                text = (text + "\n\n" + car_fallback_message(state=state)).strip()
+            return text
         if key == "hotel":
             messages = result.get("messages") or []
             record = active_hotel_record(messages, allow_stash=True)
@@ -4574,6 +4666,18 @@ async def _delegate(key: str, request: str, runtime: ToolRuntime) -> str:
             allowed = extract_grounded_venues(evidence)
             if key == "bar":
                 allowed = {name for name in allowed if is_bar_venue(name)}
+            if not allowed:
+                destination = str(state.get("destination") or "").strip() or request
+                noun = "restaurants" if key == "restaurant" else "bars"
+                query = strip_trip_dates(f"{noun} in {destination}")
+                search = await web_search.ainvoke(
+                    {"query": query, "search_number": 1, "max_search_number": 3}
+                )
+                evidence = (evidence + "\n" + json.dumps(search, default=str)).strip()
+                allowed = extract_grounded_venues(evidence)
+                if key == "bar":
+                    allowed = {name for name in allowed if is_bar_venue(name)}
+                tool_messages = tool_messages or [search]
             return render_grounded_specialist(
                 final_text(result),
                 allowed,
