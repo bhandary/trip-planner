@@ -99,7 +99,7 @@ export function LoginScreen({
             disabled={pending !== null}
             aria-busy={pending === "google"}
             data-testid="continue-google"
-            className="mt-8 flex h-12 w-full items-center justify-center gap-3 rounded-full bg-white text-sm font-medium text-stone-800 shadow-sm ring-1 ring-black/10 transition-colors hover:bg-stone-50 focus-visible:ring-2 focus-visible:ring-stone-400 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+            className="mt-8 flex h-12 w-full items-center justify-center gap-3 rounded-full bg-white text-sm font-medium text-stone-800 shadow-sm ring-1 ring-black/10 transition-colors hover:bg-stone-200 hover:ring-black/20 focus-visible:ring-2 focus-visible:ring-stone-500 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60"
             onClick={() => {
               setPending("google");
               void signIn("google", { redirectTo: "/" });
