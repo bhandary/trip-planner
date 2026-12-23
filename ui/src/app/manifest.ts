@@ -7,7 +7,7 @@ export default function manifest(): MetadataRoute.Manifest {
     description: "Plan a trip. Flights, hotels, cars, restaurants, and bars.",
     start_url: "/",
     display: "standalone",
-    background_color: "#ffffff",
+    background_color: "#fcf1de",
     theme_color: "#1a9fff",
     icons: [
       {
