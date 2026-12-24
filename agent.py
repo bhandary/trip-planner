@@ -447,7 +447,7 @@ def result_is_empty(value: Any) -> bool:
             return True
         if re.search(r"\bno[_\s-]?results\b", text, re.I):
             return True
-        if re.search(r"\b(?:location_not_found|invalid_date)\b", text, re.I):
+        if re.search(r"\blocation_not_found\b", text, re.I):
             return True
         try:
             return result_is_empty(json.loads(text))
@@ -459,7 +459,7 @@ def result_is_empty(value: Any) -> bool:
         if value.get("no_results") is True:
             return True
         status = str(value.get("status") or value.get("error") or "").lower()
-        if status in {"no_results", "empty", "not_found", "location_not_found", "invalid_date"}:
+        if status in {"no_results", "empty", "not_found", "location_not_found"}:
             return True
         for key in ("results", "offers", "cars", "vehicles", "itineraries", "data"):
             if key in value and value[key] in (None, [], {}):
@@ -561,6 +561,67 @@ def complete_car_search_args(args: dict[str, Any]) -> dict[str, Any]:
     if end and not dropoff:
         prepared["dropoff_date"] = end.isoformat()
     return prepared
+
+
+def car_payload_is_date_error(value: Any) -> bool:
+    if isinstance(value, tuple) and value:
+        return car_payload_is_date_error(value[0])
+    if isinstance(value, list):
+        return any(car_payload_is_date_error(item) for item in value)
+    if isinstance(value, dict):
+        status = str(value.get("error") or value.get("status") or "").lower()
+        if status == "invalid_date":
+            return True
+        if "text" in value:
+            return car_payload_is_date_error(value.get("text"))
+        return False
+    if isinstance(value, str):
+        text = value.strip()
+        if re.search(r"\binvalid_date\b", text, re.I):
+            return True
+        if re.search(r"\binvalid rental car dates\b", text, re.I):
+            return True
+        try:
+            return car_payload_is_date_error(json.loads(text))
+        except json.JSONDecodeError:
+            return False
+    return False
+
+
+def car_search_date_error(args: dict[str, Any]) -> str | None:
+    pickup_raw = str(args.get("pickup_date") or "").strip()
+    dropoff_raw = str(args.get("dropoff_date") or "").strip()
+    pickup = _parse_date(pickup_raw) if pickup_raw else None
+    dropoff = _parse_date(dropoff_raw) if dropoff_raw else None
+    if pickup_raw and pickup is None:
+        return f"Invalid rental car dates: could not parse pickup date {pickup_raw}."
+    if dropoff_raw and dropoff is None:
+        return f"Invalid rental car dates: could not parse dropoff date {dropoff_raw}."
+    if pickup and dropoff and dropoff <= pickup:
+        return "Invalid rental car dates: drop-off must be after pickup."
+    if pickup and pickup < planner_today():
+        return "Invalid rental car dates: pickup is in the past."
+    return None
+
+
+def car_date_error_message(value: Any) -> str:
+    if isinstance(value, str) and re.search(r"\binvalid rental car dates\b", value, re.I):
+        return value.strip()
+    data = value
+    if isinstance(value, list):
+        for item in value:
+            if car_payload_is_date_error(item):
+                data = item.get("text") if isinstance(item, dict) else item
+                break
+    if isinstance(data, dict):
+        detail = str(data.get("message") or data.get("suggestion") or "").strip()
+        if detail:
+            return f"Invalid rental car dates: {detail}"
+    text = value if isinstance(value, str) else _payload_text(value)
+    detail = re.sub(r"\s+", " ", text).strip()
+    if detail:
+        return f"Invalid rental car dates: {detail}"
+    return "Invalid rental car dates."
 
 
 _UPFRONT_COUNTRY_CODES = {
@@ -797,6 +858,9 @@ def attach_call_fallback(tool: BaseTool, alt_server: str) -> BaseTool:
             accepted = _accepted_args(tool, kwargs)
             if accepted:
                 kwargs = {**kwargs, **accepted}
+            date_error = car_search_date_error(kwargs)
+            if date_error:
+                return _tool_result(tool, date_error)
 
         async def primary_call(args: dict[str, Any]) -> Any:
             call_args = _accepted_args(tool, args) or args
@@ -843,6 +907,8 @@ def attach_call_fallback(tool: BaseTool, alt_server: str) -> BaseTool:
             stated = None if raw_age in (None, "", 30, "30", "30+", 30.0) else raw_age
             note = driver_age_note(stated)
             # Parse the supplier payload here, before any specialist prose exists.
+            if car_payload_is_date_error(result):
+                return _tool_result(tool, f"{car_date_error_message(result)}\n{note}")
             sealed = seal_car_tool_result(result, kwargs)
             if not car_record_from_payload(result, kwargs):
                 sealed = (sealed.rstrip() + "\n\n" + car_fallback_message(kwargs)).strip()
@@ -1451,11 +1517,72 @@ def strip_trip_dates(text: str) -> str:
 
 
 _MAPS_SUFFIX = re.compile(r"\s+-\s+Google Maps\s*$", re.I)
+_VENUE_PLATFORMS = (
+    "opentable",
+    "yelp",
+    "tripadvisor",
+    "trip advisor",
+    "resy",
+    "google maps",
+    "google",
+    "eater",
+    "reddit",
+    "timeout",
+    "time out",
+    "michelin guide",
+    "michelin",
+    "foursquare",
+    "zomato",
+    "zagat",
+    "facebook",
+    "instagram",
+    "wikipedia",
+    "booking.com",
+    "expedia",
+    "kayak",
+)
+_GENERIC_VENUE_LABELS = {
+    "near me",
+    "menu",
+    "menus",
+    "homepage",
+    "home page",
+    "home",
+    "reviews",
+    "review",
+    "restaurants",
+    "restaurant",
+    "bars",
+    "bar",
+    "dining",
+    "reservations",
+    "reservation",
+    "restaurants near me",
+    "bars near me",
+    "best restaurants",
+    "best bars",
+}
+_PLATFORM_SUFFIX = re.compile(
+    r"\s*[-|:]\s*(?:"
+    + "|".join(re.escape(name) for name in sorted(_VENUE_PLATFORMS, key=len, reverse=True))
+    + r")\s*$",
+    re.I,
+)
+
+
+def _clean_place_title(title: str) -> str:
+    cleaned = _MAPS_SUFFIX.sub("", title).strip()
+    return _PLATFORM_SUFFIX.sub("", cleaned).strip(" -|:")
 
 
 def looks_like_venue_label(label: str) -> bool:
-    label = re.sub(r"\s+", " ", label).strip(" .-*#")
+    label = _clean_place_title(re.sub(r"\s+", " ", label).strip(" .-*#"))
     if not label or len(label) > 80:
+        return False
+    folded = label.casefold()
+    if folded in _VENUE_PLATFORMS or folded in _GENERIC_VENUE_LABELS:
+        return False
+    if re.search(r"\b(?:near me|home\s*page|homepage)\b", label, re.I):
         return False
     if re.search(r"\b(photo|credit|image|byline|photographer)\b", label, re.I):
         return False
@@ -1468,15 +1595,11 @@ def looks_like_venue_label(label: str) -> bool:
     words = label.split()
     if not 1 <= len(words) <= 14:
         return False
-    if re.search(r"\b(restaurants|bars|nightlife|hotels)\b", label, re.I) and len(words) > 3:
+    if re.search(r"\b(restaurants|bars|nightlife|hotels|dining|reservations)\b", label, re.I) and len(words) > 2:
         return False
     if not (label[0].isupper() or label[0].isdigit()):
         return False
     return True
-
-
-def _clean_place_title(title: str) -> str:
-    return _MAPS_SUFFIX.sub("", title).strip()
 
 
 def credit_names(text: str) -> set[str]:
@@ -1582,7 +1705,7 @@ def extract_grounded_venues(text: str) -> set[str]:
     found = _venues_from_json(text) + _heading_names(text)
     cleaned: set[str] = set()
     for label in found:
-        label = re.sub(r"\s+", " ", label).strip(" *-")
+        label = _clean_place_title(re.sub(r"\s+", " ", label).strip(" *-"))
         if not looks_like_venue_label(label) or label.casefold() in credits:
             continue
         cleaned.add(label)
@@ -4493,11 +4616,39 @@ def attach_flight_binding(tool: BaseTool) -> BaseTool:
     return tool
 
 
+def places_failure_message(exc: BaseException) -> str:
+    parts = [type(exc).__name__]
+    status = _status_code(exc)
+    if status is not None:
+        parts.append(f"HTTP {status}")
+    else:
+        code = _error_code(exc)
+        if code is not None:
+            parts.append(f"code {code}")
+    return "Places search failed (" + ", ".join(parts) + ")"
+
+
+def _allow_places_query_alias(tool: BaseTool) -> None:
+    schema = getattr(tool, "args_schema", None)
+    if not isinstance(schema, dict):
+        return
+    updated = dict(schema)
+    properties = dict(updated.get("properties") or {})
+    properties.setdefault("query", {"type": "string"})
+    updated["properties"] = properties
+    updated["required"] = [
+        name for name in (updated.get("required") or []) if name != "text_query"
+    ]
+    tool.args_schema = updated
+
+
 def attach_date_strip(tool: BaseTool) -> BaseTool:
     """Places queries should not carry the trip dates."""
     if tool.coroutine is None or getattr(tool, "_trip_dates_stripped", False):
         return tool
     original = tool.coroutine
+    if tool.name == "search_places":
+        _allow_places_query_alias(tool)
 
     async def wrapped(**kwargs: Any) -> Any:
         cleaned = {
@@ -4511,7 +4662,7 @@ def attach_date_strip(tool: BaseTool) -> BaseTool:
         try:
             return await original(**cleaned)
         except Exception as exc:
-            return f"Places search failed: {exc}"
+            return places_failure_message(exc)
 
     tool.coroutine = wrapped
     setattr(tool, "_trip_dates_stripped", True)
@@ -4650,6 +4801,12 @@ async def _delegate(key: str, request: str, runtime: ToolRuntime) -> str:
                     + format_structured("CARS", record)
                 )
             text = (final_text(result).rstrip() + "\n" + note).strip()
+            tool_text = "\n".join(
+                _message_payload_text(item) for item in messages if _toolish(item)
+            )
+            if car_payload_is_date_error(tool_text) or car_payload_is_date_error(text):
+                detail = car_date_error_message(tool_text or text)
+                return (detail + "\n" + note).strip()
             if "kayak.com/cars" not in text.lower():
                 text = (text + "\n\n" + car_fallback_message(state=state)).strip()
             return text
